@@ -1,39 +1,51 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Maker Place</title>
-<style>
-  body { margin: 0; font-family: system-ui, sans-serif; background: #14161a; color: #e8eaed; }
-  main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem; }
-  h1 { font-size: 2rem; margin: 0 0 0.5rem; }
-  p { line-height: 1.55; color: #b9bec7; }
-  ul { line-height: 1.7; color: #b9bec7; padding-left: 1.2rem; }
-  .status { display: inline-block; padding: 0.2rem 0.6rem; border: 1px solid #3a3f47; border-radius: 999px; font-size: 0.85rem; color: #e8eaed; }
-  footer { margin-top: 3rem; font-size: 0.85rem; color: #7d838e; }
-</style>
+<meta name="description" content="Maker Place — a maker's hub: sketches, notes, BoMs, measurements, timelines, checklists, links, code and 3D models, organised as project elements and loose ideas.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#14161a">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-  <h1>Maker Place</h1>
-  <p class="status">Status: in development</p>
-  <p>Maker Place is a maker's hub: one place for the sketches, notes, bill of
-  materials, measurements, timelines, checklists, links, code and 3D models
-  that make up a project. Loose items live as Ideas; a project is a collection
-  of elements with searchable properties that can be grouped by version, type,
-  date or tag.</p>
-  <ul>
-    <li>Dotted-canvas sketching with pen support, layers, stencils and dimension marks</li>
-    <li>Measurement tables with formulas that flow into BoMs and drawings</li>
-    <li>3D model import with hand-off to your slicer</li>
-    <li>Local project folders, synced between your own devices with Syncthing</li>
-    <li>Desktop, phone and E Ink friendly layouts</li>
-  </ul>
-  <p>This page is a placeholder, served from GitHub Pages. The app is being
-  designed and simulated first; the working web app will be published here as
-  it is built.</p>
-  <footer>Maker Place is free and open source under the MIT license.</footer>
-</main>
+<div id="app">
+  <header id="topbar">
+    <div id="brand">Maker Place</div>
+    <nav id="tabbar" aria-label="Open elements"></nav>
+    <button id="tab-add" class="icon-btn" title="New element (tab)">+</button>
+    <button id="tab-reopen" class="icon-btn" title="Reopen closed tab">&#8635;</button>
+  </header>
+  <div id="statusline" role="status"></div>
+  <div id="workbench">
+    <nav id="rail" aria-label="Main"></nav>
+    <aside id="panel" class="hidden"></aside>
+    <main id="main"></main>
+    <aside id="inspector" class="hidden"></aside>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="search-root"></div>
+<div id="toast" class="hidden"></div>
+
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/three.min.js"></script>
+<script src="vendor/STLLoader.js"></script>
+<script src="vendor/OBJLoader.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script src="js/formula.js"></script>
+<script src="js/store.js"></script>
+<script src="js/sample.js"></script>
+<script src="js/viewer3d.js"></script>
+<script src="js/app.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  });
+}
+</script>
 </body>
 </html>

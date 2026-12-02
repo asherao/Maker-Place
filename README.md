@@ -31,9 +31,15 @@ account and no server.
 
 ## Status
 
-In development. The design is being settled with an interactive simulation
-first; the web app will be published via GitHub Pages from this repository as
-it is built.
+Web V1 is built and live. The app in this repository is a plain static web
+app (no build step, no server): open `index.html`, or use the published site.
+It installs as a PWA and works offline after the first load.
+
+Your workspace is stored either in a folder you choose (desktop Chrome/Edge,
+via the File System Access API — one file per element, ready for Syncthing)
+or, where folder access is unavailable (E Ink readers, phones, other
+browsers), in the browser itself, with dated zip backups and per-project
+zip export/import to move work between devices.
 
 Live site: https://asherao.github.io/Maker-Place/
 

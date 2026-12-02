@@ -1,0 +1,2462 @@
+/* Maker Place — Web V1 application. */
+(function () {
+  'use strict';
+  var S = MPStore.S, ws = function () { return S.ws; };
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtDate(iso) {
+    if (!iso) return '';
+    var d = new Date(iso); if (isNaN(d)) return iso;
+    return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  function fmtTimeOfDay(t) {
+    if (!t) return '';
+    var p = t.split(':'); var h = parseInt(p[0], 10), m = p[1] || '00';
+    var ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+    return h + ':' + m + ' ' + ap;
+  }
+  function fmtBytes(n) {
+    if (!n && n !== 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+  function toast(msg, ms) {
+    var t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+    clearTimeout(t._h); t._h = setTimeout(function () { t.classList.add('hidden'); }, ms || 3200);
+  }
+
+  var TYPES = {
+    sketch: { label: 'Sketch', icon: '✎' },
+    note: { label: 'Note', icon: '☰' },
+    bom: { label: 'BoM', icon: '▦' },
+    measurement: { label: 'Measurement', icon: '📐' },
+    checklist: { label: 'Checklist', icon: '☑' },
+    timeline: { label: 'Timeline', icon: '↦' },
+    link: { label: 'Link', icon: '🔗' },
+    code: { label: 'Code', icon: '</>' },
+    reference: { label: 'Reference', icon: '📄' },
+    asset: { label: 'Asset', icon: '📎' },
+    model3d: { label: '3D Model', icon: '⬡' }
+  };
+  var STATUSES = ['Draft', 'Active', 'Done'];
+
+  var ui = {
+    panel: null,            // 'projects' | 'ideas' | 'browser' | 'calc' | 'trash' | 'settings'
+    tabs: [],               // [{eid, pinned}]
+    activeEid: null,
+    closedTabs: [],
+    mainView: { kind: 'home' },   // home | project(pid) | element
+    inspectorEid: null,
+    inspectorOpen: false,
+    projectSel: {},         // pid -> Set of eids (bulk select)
+    privacyUnlocked: false,
+    editorCleanup: null,
+    baselines: {}           // eid -> JSON of data at open (for history snapshots)
+  };
+
+  /* ---------------- modal helpers ---------------- */
+  function openModal(title, bodyHTML, actions) {
+    var root = $('#modal-root');
+    root.innerHTML = '<div class="modal-back"><div class="modal"><h3>' + esc(title) +
+      '</h3><div class="modal-body">' + bodyHTML + '</div><div class="actions"></div></div></div>';
+    var act = $('.actions', root);
+    (actions || [{ label: 'Close' }]).forEach(function (a) {
+      var b = document.createElement('button');
+      b.textContent = a.label; if (a.cls) b.className = a.cls;
+      b.addEventListener('click', function () {
+        if (a.onClick) { if (a.onClick($('.modal', root)) === false) return; }
+        closeModal();
+      });
+      act.appendChild(b);
+    });
+    $('.modal-back', root).addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) closeModal();
+    });
+    return $('.modal', root);
+  }
+  function closeModal() { $('#modal-root').innerHTML = ''; }
+  function confirmDlg(title, text, okLabel) {
+    return new Promise(function (res) {
+      openModal(title, '<p>' + esc(text) + '</p>', [
+        { label: 'Cancel', onClick: function () { res(false); } },
+        { label: okLabel || 'OK', cls: 'danger', onClick: function () { res(true); } }
+      ]);
+    });
+  }
+  function promptDlg(title, label, initial, opts) {
+    opts = opts || {};
+    return new Promise(function (res) {
+      var m = openModal(title,
+        '<label>' + esc(label) + '</label><input type="' + (opts.password ? 'password' : 'text') +
+        '" id="pd-in" value="' + esc(initial || '') + '"' +
+        (opts.inputmode ? ' inputmode="' + opts.inputmode + '"' : '') + '>' +
+        (opts.hint ? '<p class="muted">' + esc(opts.hint) + '</p>' : ''),
+        [
+          { label: 'Cancel', onClick: function () { res(null); } },
+          { label: opts.okLabel || 'OK', cls: 'primary', onClick: function () { res($('#pd-in', m).value); } }
+        ]);
+      var inp = $('#pd-in', m); if (inp) { inp.focus(); inp.select(); }
+    });
+  }
+
+  /* ---------------- privacy ---------------- */
+  function priv() { return ws().settings.privacy; }
+  function browserRestricted() { var b = priv().browser; return b === 'disabled' || b === 'disabled_pin'; }
+  function isPinVariant(v) { return /_pin$/.test(v); }
+  function askPin(message) {
+    if (!priv().pin) return Promise.resolve(true);
+    return new Promise(function (res) {
+      var m = openModal('PIN required',
+        '<p>' + esc(message || 'Enter the parental PIN.') + '</p>' +
+        '<input type="password" id="pin-in" inputmode="numeric" maxlength="4" autocomplete="off">' +
+        '<p class="warn-text hidden" id="pin-err">Wrong PIN — try again.</p>',
+        [
+          { label: 'Cancel', onClick: function () { res(false); } },
+          { label: 'Unlock', cls: 'primary', onClick: function () {
+              if ($('#pin-in', m).value === priv().pin) { res(true); return; }
+              $('#pin-err', m).classList.remove('hidden'); return false;
+            } }
+        ]);
+      var inp = $('#pin-in', m); if (inp) inp.focus();
+    });
+  }
+  function createPin() {
+    return new Promise(function (res) {
+      var m = openModal('Create PIN',
+        '<p>Set a 4-digit parental PIN.</p>' +
+        '<label>PIN</label><input type="password" id="pin-a" inputmode="numeric" maxlength="4">' +
+        '<label>Repeat PIN</label><input type="password" id="pin-b" inputmode="numeric" maxlength="4">' +
+        '<p class="warn-text hidden" id="pin-err">PINs must match and be 4 digits.</p>',
+        [
+          { label: 'Cancel', onClick: function () { res(false); } },
+          { label: 'Set PIN', cls: 'primary', onClick: function () {
+              var a = $('#pin-a', m).value, b = $('#pin-b', m).value;
+              if (!/^\d{4}$/.test(a) || a !== b) { $('#pin-err', m).classList.remove('hidden'); return false; }
+              priv().pin = a; MPStore.touch(); res(true);
+            } }
+        ]);
+    });
+  }
+  /* Changing a restriction: if the current value is PIN-locked, ask first.
+     If the new value is PIN-locked and no PIN exists, create one first. */
+  function setRestriction(key, newVal) {
+    var cur = priv()[key];
+    var step = function () {
+      if (isPinVariant(newVal) && !priv().pin) {
+        return createPin().then(function (ok) { if (ok) { priv()[key] = newVal; MPStore.touch(); } });
+      }
+      priv()[key] = newVal; MPStore.touch();
+      return Promise.resolve();
+    };
+    if (isPinVariant(cur) && cur !== newVal) {
+      return askPin('This restriction is PIN-locked. Enter the PIN to change it.').then(function (ok) {
+        if (ok) return step();
+      });
+    }
+    return step();
+  }
+  function guardPermanent() {
+    if (priv().pin) return askPin('Permanent deletion needs the parental PIN.');
+    return Promise.resolve(true);
+  }
+  function uploadBlocked() { return priv().upload !== 'allowed'; }
+  function extLinksBlocked() { return priv().extLinks !== 'allowed'; }
+  function videoBlocked() { return priv().video !== 'allowed'; }
+
+  function openExternal(url) {
+    if (!url) return;
+    if (extLinksBlocked()) { toast('External links are disabled in Privacy settings.'); return; }
+    if (ws().settings.linkHandling === 'internal') {
+      openPanel('browser'); setBrowserDest(url); return;
+    }
+    window.open(url, '_blank', 'noopener');
+  }
+
+  /* ---------------- elements ---------------- */
+  function getEl(eid) { return ws().elements[eid]; }
+  function homeLabel(el) {
+    if (!el) return '';
+    return el.home === 'idea' ? 'Idea' : ((ws().projects[el.home] || {}).name || 'Project');
+  }
+  function allElements() { return Object.keys(ws().elements).map(function (k) { return ws().elements[k]; }); }
+  function touchEl(el) {
+    el.modified = MPStore.nowISO();
+    MPStore.touch();
+  }
+  function snapshotBaseline(el) { ui.baselines[el.id] = JSON.stringify(el.data); }
+  function parkHistory(el, label) {
+    var base = ui.baselines[el.id];
+    if (base && base !== JSON.stringify(el.data)) {
+      el.history = el.history || [];
+      el.history.push({ at: MPStore.nowISO(), label: label || 'Snapshot', data: JSON.parse(base) });
+    }
+    snapshotBaseline(el);
+  }
+  function newElementData(type) {
+    switch (type) {
+      case 'sketch': return {
+        template: 'dots', scaleMode: 'NTS', pxPerMm: 3,
+        titleBlock: { sheet: '', scale: 'NTS', rev: '' }, activeLayerId: 'lay-1',
+        layers: [{ id: 'lay-1', name: 'Layer 1', visible: true, locked: false, items: [] }]
+      };
+      case 'note': return { text: '' };
+      case 'bom': return { rows: [], countInTotal: { 'To buy': true, 'Ordered': true, 'Have': true, 'N/A': false, 'Optional': false } };
+      case 'measurement': return { rows: [] };
+      case 'checklist': return { items: [] };
+      case 'timeline': return { entries: [] };
+      case 'link': return { url: '', note: '' };
+      case 'code': return { language: 'javascript', code: '' };
+      case 'reference': return { url: '', text: '' };
+      case 'asset': return { fileName: '', fileType: '', fileSize: 0, assetFile: null, dataUrl: null };
+      case 'model3d': return { fileName: '', fileSize: 0, assetFile: null, dataUrl: null, note: '' };
+    }
+    return {};
+  }
+  function createElement(type, home, opts) {
+    opts = opts || {};
+    var el = {
+      id: MPStore.uid('el'), type: type,
+      title: opts.title || ('Untitled ' + TYPES[type].label),
+      version: opts.version || 'v1', status: 'Draft', tags: [],
+      created: MPStore.nowISO(), modified: MPStore.nowISO(),
+      home: home, description: '', data: newElementData(type), history: []
+    };
+    ws().elements[el.id] = el;
+    MPStore.touch();
+    return el;
+  }
+  function deleteElementToTrash(el) {
+    parkHistory(el, 'Before delete');
+    ws().trash.push({ kind: 'element', at: MPStore.nowISO(), element: MPStore.deepCopy(el) });
+    delete ws().elements[el.id];
+    closeTab(el.id, true);
+    if (ui.inspectorEid === el.id) { ui.inspectorEid = null; ui.inspectorOpen = false; renderInspector(); }
+    MPStore.touch();
+  }
+
+  /* ---------------- measurement resolution ---------------- */
+  function measurementTables() {
+    return allElements().filter(function (e) { return e.type === 'measurement'; });
+  }
+  /* Returns {lookup: normKey-> {value|error}, tables: eid->results} */
+  function computeMeasurements() {
+    var tables = measurementTables();
+    var results = {}, lookup = {};
+    function buildLookup() {
+      lookup = {};
+      tables.forEach(function (t) {
+        var res = results[t.id] || {};
+        (t.data.rows || []).forEach(function (r) {
+          var key = MPFormula.normKey(r.name);
+          var full = MPFormula.normKey(t.title + '.' + r.name);
+          var entry = res[key];
+          if (entry) {
+            if (!(key in lookup)) lookup[key] = entry;
+            lookup[full] = entry;
+          }
+        });
+      });
+    }
+    function external(key) {
+      var e = lookup[key];
+      if (!e) return undefined;
+      if (e.error) { var err = new Error(e.error); err.code = e.code || 'unknown'; throw err; }
+      return e.value;
+    }
+    tables.forEach(function (t) {
+      results[t.id] = MPFormula.evaluateTable(t.data.rows || [], t.title, null);
+    });
+    buildLookup();
+    tables.forEach(function (t) {
+      results[t.id] = MPFormula.evaluateTable(t.data.rows || [], t.title, external);
+    });
+    buildLookup();
+    return { lookup: lookup, tables: results };
+  }
+  function resolveFormulaValue(expr) {
+    var ctx = computeMeasurements();
+    try {
+      var v = MPFormula.evaluate(expr, function (name) {
+        var e = ctx.lookup[MPFormula.normKey(name)];
+        if (!e) { var err = new Error('Unknown measurement "' + name + '"'); err.code = 'unknown'; throw err; }
+        if (e.error) { var err2 = new Error(e.error); err2.code = e.code || 'unknown'; throw err2; }
+        return e.value;
+      });
+      return { value: v, error: null };
+    } catch (err) { return { value: null, error: err.message }; }
+  }
+  function qtyValue(qtyStr) {
+    var s = String(qtyStr == null ? '' : qtyStr).trim();
+    if (s === '') return { value: null, error: 'Empty' };
+    if (/^-?[0-9]*\.?[0-9]+$/.test(s)) return { value: parseFloat(s), error: null };
+    var expr = s.charAt(0) === '=' ? s.slice(1) : s;
+    return resolveFormulaValue(expr);
+  }
+  /* Who references measurement row `rowName` of table element `tableEl`? */
+  function usedBy(tableEl, rowName) {
+    var out = [];
+    var bare = MPFormula.normKey(rowName);
+    var full = MPFormula.normKey(tableEl.title + '.' + rowName);
+    function refsHit(expr) {
+      return MPFormula.extractRefs(expr || '').some(function (r) {
+        var k = MPFormula.normKey(r); return k === bare || k === full;
+      });
+    }
+    allElements().forEach(function (e) {
+      if (e.type === 'measurement') {
+        (e.data.rows || []).forEach(function (r) {
+          if (e.id === tableEl.id && MPFormula.normKey(r.name) === bare) return;
+          if (refsHit(r.value)) out.push('Formula in ' + r.name + ' (' + e.title + ')');
+        });
+      } else if (e.type === 'bom') {
+        (e.data.rows || []).forEach(function (r, i) {
+          if (typeof r.qty === 'string' && refsHit(r.qty.replace(/^=/, ''))) {
+            out.push('BoM row "' + (r.item || ('#' + (i + 1))) + '" (' + e.title + ')');
+          }
+        });
+      } else if (e.type === 'sketch') {
+        (e.data.layers || []).forEach(function (lay) {
+          (lay.items || []).forEach(function (it) {
+            if (it.kind === 'dim' && it.ref && (MPFormula.normKey(it.ref) === bare || MPFormula.normKey(it.ref) === full)) {
+              out.push('Dimension stamp (' + e.title + ')');
+            }
+          });
+        });
+      }
+    });
+    return out;
+  }
+
+  /* ---------------- chrome ---------------- */
+  function renderStatus() {
+    var st = MPStore.statusInfo();
+    var parts = [];
+    if (st.mode === 'folder') parts.push('Storage: Folder "' + esc(st.folderName) + '"');
+    else if (S.pendingFolder) parts.push('Storage: This browser — <a href="#" id="st-reconnect">reconnect folder "' + esc(S.pendingFolder.name) + '"</a>');
+    else parts.push('Storage: This browser' + (st.fsSupported ? '' : ' (folder access not supported here)'));
+    parts.push('Last saved: ' + (st.lastSavedAt ? st.lastSavedAt.toLocaleTimeString() : '—'));
+    if (st.conflictNote) parts.push('<span class="conflict">⚠ ' + esc(st.conflictNote) + '</span>');
+    $('#statusline').innerHTML = parts.join('<span>·</span>');
+    var rc = $('#st-reconnect');
+    if (rc) rc.addEventListener('click', function (e) {
+      e.preventDefault();
+      MPStore.reconnectFolder().then(function () { renderAll(); toast('Folder connected.'); })
+        .catch(function (err) { toast(err.message); });
+    });
+  }
+  var RAIL = [
+    { id: 'projects', label: 'Projects', icon: '🗂' },
+    { id: 'ideas', label: 'Ideas', icon: '💡' },
+    { id: 'browser', label: 'Browser', icon: '🌐' },
+    { id: 'calc', label: 'Calc', icon: '🧮' },
+    { id: 'trash', label: 'Trash', icon: '🗑' },
+    { id: 'settings', label: 'Settings', icon: '⚙' }
+  ];
+  function renderRail() {
+    var rail = $('#rail');
+    rail.innerHTML = '';
+    RAIL.forEach(function (r, i) {
+      if (r.id === 'browser' && browserRestricted()) return;
+      if (i === 4) { var sp = document.createElement('div'); sp.className = 'spacer'; rail.appendChild(sp); }
+      var b = document.createElement('button');
+      b.innerHTML = '<span class="ic">' + r.icon + '</span>' + esc(r.label);
+      if (ui.panel === r.id) b.className = 'active';
+      b.addEventListener('click', function () { openPanel(ui.panel === r.id ? null : r.id); });
+      rail.appendChild(b);
+    });
+  }
+  function renderTabs() {
+    var bar = $('#tabbar');
+    bar.innerHTML = '';
+    ui.tabs.forEach(function (t) {
+      var el = getEl(t.eid); if (!el) return;
+      var d = document.createElement('div');
+      d.className = 'tab' + (ui.activeEid === t.eid && ui.mainView.kind === 'element' ? ' active' : '');
+      d.innerHTML = '<span class="type-ic">' + TYPES[el.type].icon + '</span>' +
+        '<span>' + esc(el.title) + '</span>' +
+        '<span class="badge">' + esc(homeLabel(el)) + '</span>' +
+        '<button class="pin' + (t.pinned ? ' on' : '') + '" title="Pin tab">📌</button>' +
+        '<button class="x" title="Close tab">×</button>';
+      d.addEventListener('click', function (e) {
+        if (e.target.closest('.x') || e.target.closest('.pin')) return;
+        activateTab(t.eid);
+      });
+      $('.pin', d).addEventListener('click', function () { t.pinned = !t.pinned; renderTabs(); });
+      $('.x', d).addEventListener('click', function () { closeTab(t.eid); });
+      bar.appendChild(d);
+    });
+  }
+  function activateTab(eid) {
+    var el = getEl(eid); if (!el) return;
+    ui.mainView = { kind: 'element', id: eid };
+    ui.activeEid = eid;
+    ui.inspectorEid = eid; ui.inspectorOpen = true;
+    snapshotBaseline(el);
+    var rec = ws().recent.filter(function (r) { return r !== eid; });
+    rec.unshift(eid); ws().recent = rec.slice(0, 12);
+    renderTabs(); renderMain(); renderInspector();
+  }
+  function openElement(eid) {
+    if (!getEl(eid)) return;
+    if (!ui.tabs.some(function (t) { return t.eid === eid; })) ui.tabs.push({ eid: eid, pinned: false });
+    activateTab(eid);
+  }
+  function closeTab(eid, silent) {
+    var idx = ui.tabs.findIndex(function (t) { return t.eid === eid; });
+    if (idx < 0) return;
+    var el = getEl(eid);
+    if (el) parkHistory(el, 'Snapshot');
+    ui.tabs.splice(idx, 1);
+    if (!silent) ui.closedTabs.push(eid);
+    if (ui.activeEid === eid) {
+      ui.activeEid = null;
+      var next = ui.tabs[ui.tabs.length - 1];
+      if (next) { activateTab(next.eid); return; }
+      ui.mainView = { kind: 'home' };
+      renderTabs(); renderMain();
+    } else renderTabs();
+    MPStore.touch();
+  }
+  function reopenClosed() {
+    while (ui.closedTabs.length) {
+      var eid = ui.closedTabs.pop();
+      if (getEl(eid)) { openElement(eid); return; }
+    }
+    toast('No closed tab to reopen.');
+  }
+
+  /* ---------------- panels ---------------- */
+  function openPanel(id) {
+    ui.panel = id;
+    renderRail(); renderPanel();
+  }
+  function renderPanel() {
+    var p = $('#panel');
+    if (!ui.panel) { p.classList.add('hidden'); p.innerHTML = ''; return; }
+    p.classList.remove('hidden');
+    if (ui.panel === 'projects') renderProjectsPanel(p);
+    else if (ui.panel === 'ideas') renderIdeasPanel(p);
+    else if (ui.panel === 'browser') renderBrowserPanel(p);
+    else if (ui.panel === 'calc') renderCalcPanel(p);
+    else if (ui.panel === 'trash') renderTrashPanel(p);
+    else if (ui.panel === 'settings') renderSettingsPanel(p);
+  }
+  function elementListItem(el, opts) {
+    opts = opts || {};
+    var d = document.createElement('div');
+    d.className = 'list-item card';
+    d.innerHTML =
+      (opts.checkbox ? '<input type="checkbox" class="bulk-chk" ' + (opts.checked ? 'checked' : '') + '>' : '') +
+      '<span class="type-ic">' + TYPES[el.type].icon + '</span>' +
+      '<span class="grow"><span class="t">' + esc(el.title) + '</span><br>' +
+      '<span class="meta">' + TYPES[el.type].label + ' · ' + esc(el.version) + ' · ' + esc(el.status) +
+      ' · ' + fmtDate(el.modified) + '</span></span>';
+    d.addEventListener('click', function (e) {
+      if (e.target.closest('.bulk-chk')) return;
+      if (opts.onClick) opts.onClick(el); else openElement(el.id);
+    });
+    var chk = $('.bulk-chk', d);
+    if (chk) chk.addEventListener('change', function () { if (opts.onCheck) opts.onCheck(el, chk.checked); });
+    return d;
+  }
+  function renderProjectsPanel(p) {
+    p.innerHTML = '<h2>Projects</h2>' +
+      '<button class="primary" id="np-btn" style="width:100%;margin-bottom:0.6rem">+ New Project</button>' +
+      '<div id="proj-list"></div><h2 style="margin-top:1rem">Open</h2>' +
+      '<div class="row"><button class="small" id="open-recent">Recent</button>' +
+      '<button class="small" id="open-bytype">Elements by type</button></div>';
+    $('#np-btn', p).addEventListener('click', function () { newProjectFlow(null); });
+    $('#open-recent', p).addEventListener('click', openRecentDlg);
+    $('#open-bytype', p).addEventListener('click', openByTypeDlg);
+    var list = $('#proj-list', p);
+    if (!ws().projectOrder.length) list.innerHTML = '<p class="muted">No projects yet.</p>';
+    ws().projectOrder.forEach(function (pid) {
+      var pr = ws().projects[pid]; if (!pr) return;
+      var count = allElements().filter(function (e) { return e.home === pid; }).length;
+      var d = document.createElement('div');
+      d.className = 'list-item card';
+      d.innerHTML = '<span class="type-ic">🗂</span><span class="grow"><span class="t">' + esc(pr.name) +
+        '</span><br><span class="meta">' + count + ' elements · ' + esc(pr.status) + '</span></span>';
+      d.addEventListener('click', function () { showProject(pid); });
+      list.appendChild(d);
+    });
+  }
+  function renderIdeasPanel(p) {
+    p.innerHTML = '<h2>Ideas</h2>' +
+      '<button class="primary" id="ni-btn" style="width:100%;margin-bottom:0.6rem">+ New Idea</button>' +
+      '<input type="search" id="idea-q" placeholder="Search ideas…" style="width:100%;margin-bottom:0.5rem">' +
+      '<div id="idea-list"></div>';
+    $('#ni-btn', p).addEventListener('click', function () { typePicker(function (t) {
+      var el = createElement(t, 'idea'); openElement(el.id);
+    }); });
+    var draw = function () {
+      var q = ($('#idea-q', p).value || '').toLowerCase();
+      var list = $('#idea-list', p); list.innerHTML = '';
+      var ideas = allElements().filter(function (e) { return e.home === 'idea'; })
+        .filter(function (e) {
+          return !q || e.title.toLowerCase().indexOf(q) >= 0 ||
+            e.tags.join(' ').toLowerCase().indexOf(q) >= 0 || e.type.indexOf(q) >= 0;
+        })
+        .sort(function (a, b) { return a.title.localeCompare(b.title); });
+      if (!ideas.length) list.innerHTML = '<p class="muted">No ideas.</p>';
+      ideas.forEach(function (el) { list.appendChild(elementListItem(el)); });
+    };
+    $('#idea-q', p).addEventListener('input', draw);
+    draw();
+  }
+  function renderTrashPanel(p) {
+    p.innerHTML = '<h2>Trash</h2><div id="trash-list"></div>' +
+      '<button class="danger" id="empty-trash" style="margin-top:0.5rem">Empty Trash</button>' +
+      '<p class="muted">Empty Trash is the only permanent delete.</p>';
+    var list = $('#trash-list', p);
+    if (!ws().trash.length) list.innerHTML = '<p class="muted">Trash is empty.</p>';
+    ws().trash.forEach(function (entry, idx) {
+      var name = entry.kind === 'element' ? entry.element.title : entry.project.name;
+      var kind = entry.kind === 'element' ? TYPES[entry.element.type].label : 'Project';
+      var d = document.createElement('div');
+      d.className = 'card';
+      d.innerHTML = '<strong>' + esc(name) + '</strong><br><span class="meta muted">' + kind +
+        ' · deleted ' + fmtDate(entry.at) + '</span><div class="row" style="margin-top:0.4rem">' +
+        '<button class="small" data-a="restore">Restore</button>' +
+        '<button class="small danger" data-a="forever">Delete forever</button></div>';
+      $('[data-a="restore"]', d).addEventListener('click', function () { restoreTrash(idx); });
+      $('[data-a="forever"]', d).addEventListener('click', function () {
+        guardPermanent().then(function (ok) {
+          if (!ok) return;
+          confirmDlg('Delete forever', '"' + name + '" will be permanently deleted.', 'Delete forever')
+            .then(function (yes) { if (yes) { ws().trash.splice(idx, 1); MPStore.touch(); renderPanel(); } });
+        });
+      });
+      list.appendChild(d);
+    });
+    $('#empty-trash', p).addEventListener('click', function () {
+      if (!ws().trash.length) return;
+      guardPermanent().then(function (ok) {
+        if (!ok) return;
+        confirmDlg('Empty Trash', 'Everything in Trash will be permanently deleted.', 'Empty Trash')
+          .then(function (yes) { if (yes) { ws().trash = []; MPStore.touch(); renderPanel(); } });
+      });
+    });
+  }
+  function restoreTrash(idx) {
+    var entry = ws().trash[idx]; if (!entry) return;
+    if (entry.kind === 'element') {
+      ws().elements[entry.element.id] = entry.element;
+    } else {
+      ws().projects[entry.project.id] = entry.project;
+      if (ws().projectOrder.indexOf(entry.project.id) < 0) ws().projectOrder.push(entry.project.id);
+      (entry.elements || []).forEach(function (e) { ws().elements[e.id] = e; });
+    }
+    ws().trash.splice(idx, 1);
+    MPStore.touch(); renderPanel(); toast('Restored.');
+  }
+
+  /* ---------------- creation flows ---------------- */
+  function typePicker(cb, title) {
+    var html = '<div class="row">' + Object.keys(TYPES).map(function (t) {
+      return '<button data-t="' + t + '" style="min-width:30%">' + TYPES[t].icon + ' ' + TYPES[t].label + '</button>';
+    }).join('') + '</div>';
+    var m = openModal(title || 'Choose element type', html, [{ label: 'Cancel' }]);
+    $$('button[data-t]', m).forEach(function (b) {
+      b.addEventListener('click', function () { closeModal(); cb(b.getAttribute('data-t')); });
+    });
+  }
+  function newProjectFlow(firstIdeaEl) {
+    var m = openModal('New Project',
+      '<label>Project name (required)</label><input type="text" id="np-name">' +
+      '<label>Status</label><select id="np-status">' + STATUSES.map(function (s) { return '<option>' + s + '</option>'; }).join('') + '</select>' +
+      '<label>Description</label><textarea id="np-desc" rows="2"></textarea>' +
+      (firstIdeaEl ? '<p class="muted">"' + esc(firstIdeaEl.title) + '" becomes the first element.</p>' : ''),
+      [
+        { label: 'Cancel' },
+        { label: 'Create Project', cls: 'primary', onClick: function () {
+            var name = $('#np-name', m).value.trim();
+            if (!name) { toast('A project needs a name.'); return false; }
+            var pid = MPStore.uid('proj');
+            ws().projects[pid] = {
+              id: pid, name: name, status: $('#np-status', m).value,
+              description: $('#np-desc', m).value, created: MPStore.nowISO(),
+              modified: MPStore.nowISO(), nextAction: ''
+            };
+            ws().projectOrder.push(pid);
+            MPStore.touch();
+            if (firstIdeaEl) {
+              firstIdeaEl.home = pid; touchEl(firstIdeaEl);
+              showProject(pid); openElement(firstIdeaEl.id);
+            } else {
+              showProject(pid);
+              firstElementPicker(pid);
+            }
+          } }
+      ]);
+    $('#np-name', m).focus();
+  }
+  function firstElementPicker(pid) {
+    var html = '<p class="muted">Put any element in first, or start blank.</p><div class="row">' +
+      '<button data-t="__canvas">✎ Current Canvas</button>' +
+      Object.keys(TYPES).map(function (t) {
+        return '<button data-t="' + t + '">' + TYPES[t].icon + ' ' + TYPES[t].label + '</button>';
+      }).join('') + '<button data-t="__blank">Blank</button></div>';
+    var m = openModal('First element', html, [{ label: 'Skip' }]);
+    $$('button[data-t]', m).forEach(function (b) {
+      b.addEventListener('click', function () {
+        var t = b.getAttribute('data-t'); closeModal();
+        if (t === '__blank') return;
+        if (t === '__canvas') {
+          var cur = getEl(ui.activeEid);
+          if (cur && cur.type === 'sketch' && cur.home === 'idea') { cur.home = pid; touchEl(cur); openElement(cur.id); return; }
+          t = 'sketch';
+        }
+        var el = createElement(t, pid); openElement(el.id);
+      });
+    });
+  }
+  function showProject(pid) {
+    ui.mainView = { kind: 'project', id: pid };
+    ui.activeEid = null;
+    renderTabs(); renderMain();
+  }
+  function openRecentDlg() {
+    var items = ws().recent.map(getEl).filter(Boolean);
+    if (!items.length) { toast('Nothing recent yet.'); return; }
+    var m = openModal('Open Recent', '<div id="rec-list"></div>', [{ label: 'Close' }]);
+    items.forEach(function (el) {
+      $('#rec-list', m).appendChild(elementListItem(el, { onClick: function () { closeModal(); openElement(el.id); } }));
+    });
+  }
+  function openByTypeDlg() {
+    var html = Object.keys(TYPES).map(function (t) {
+      var els = allElements().filter(function (e) { return e.type === t; });
+      if (!els.length) return '';
+      return '<h4>' + TYPES[t].icon + ' ' + TYPES[t].label + '</h4>' + els.map(function (e) {
+        return '<div><button class="small" data-eid="' + e.id + '">' + esc(e.title) + '</button> ' +
+          '<span class="muted">' + esc(homeLabel(e)) + ' · ' + esc(e.version) + ' · ' + fmtDate(e.modified) + '</span></div>';
+      }).join('');
+    }).join('');
+    var m = openModal('Open Element by type', html || '<p class="muted">No elements yet.</p>', [{ label: 'Close' }]);
+    $$('button[data-eid]', m).forEach(function (b) {
+      b.addEventListener('click', function () { closeModal(); openElement(b.getAttribute('data-eid')); });
+    });
+  }
+
+  /* ---------------- home + project views ---------------- */
+  function renderMain() {
+    if (ui.editorCleanup) { try { ui.editorCleanup(); } catch (e) {} ui.editorCleanup = null; }
+    var main = $('#main');
+    if (ui.mainView.kind === 'element') {
+      var el = getEl(ui.mainView.id);
+      if (!el) { ui.mainView = { kind: 'home' }; renderHome(main); return; }
+      renderEditor(main, el);
+    } else if (ui.mainView.kind === 'project') renderProjectView(main, ui.mainView.id);
+    else renderHome(main);
+  }
+  function renderHome(main) {
+    var recent = ws().recent.map(getEl).filter(Boolean).slice(0, 6);
+    main.innerHTML = '<h2 style="margin-top:0">Home</h2>' +
+      '<div class="card"><strong>Continue</strong><div id="home-recent" style="margin-top:0.5rem"></div></div>' +
+      '<div class="card"><strong>Projects</strong><div id="home-projects" style="margin-top:0.5rem"></div></div>' +
+      '<p class="muted">Tip: Ctrl+K searches everything. The app opens on a blank canvas idea — use the Ideas panel for a fresh sketch.</p>';
+    var rl = $('#home-recent', main);
+    if (!recent.length) rl.innerHTML = '<span class="muted">Nothing yet — open the Ideas panel and start a sketch.</span>';
+    recent.forEach(function (el) { rl.appendChild(elementListItem(el)); });
+    var pl = $('#home-projects', main);
+    if (!ws().projectOrder.length) pl.innerHTML = '<span class="muted">No projects yet.</span>';
+    ws().projectOrder.forEach(function (pid) {
+      var pr = ws().projects[pid]; if (!pr) return;
+      var d = document.createElement('div');
+      d.className = 'list-item card';
+      d.innerHTML = '<span class="type-ic">🗂</span><span class="grow"><span class="t">' + esc(pr.name) +
+        '</span><br><span class="meta">' + esc(pr.status) + (pr.nextAction ? ' · next: ' + esc(pr.nextAction) : '') + '</span></span>';
+      d.addEventListener('click', function () { showProject(pid); });
+      pl.appendChild(d);
+    });
+  }
+  function renderProjectView(main, pid) {
+    var pr = ws().projects[pid];
+    if (!pr) { ui.mainView = { kind: 'home' }; renderHome(main); return; }
+    var els = allElements().filter(function (e) { return e.home === pid; });
+    var sel = ui.projectSel[pid] || (ui.projectSel[pid] = {});
+    main.innerHTML =
+      '<div class="row spread"><h2 style="margin:0">' + esc(pr.name) + '</h2>' +
+      '<span class="row"><button class="small" id="pv-add">+ Element</button>' +
+      '<button class="small" id="pv-export">Export zip</button>' +
+      '<button class="small danger" id="pv-delproj">Delete project</button></span></div>' +
+      '<p class="muted">' + esc(pr.status) + (pr.description ? ' · ' + esc(pr.description) : '') +
+      (pr.nextAction ? ' · Next: ' + esc(pr.nextAction) : '') + '</p>' +
+      '<div class="toolbar"><input type="search" id="pv-q" placeholder="Search elements…" class="grow">' +
+      '<select id="pv-group"><option value="none">Group: None</option><option value="version">Group: Version</option>' +
+      '<option value="type">Group: Type</option><option value="date">Group: Date</option><option value="tag">Group: Tag</option></select>' +
+      '<select id="pv-filter"><option value="">All types</option>' +
+      Object.keys(TYPES).map(function (t) { return '<option value="' + t + '">' + TYPES[t].label + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div id="pv-bulk" class="toolbar hidden"><span id="pv-bulk-n"></span>' +
+      '<button class="small" data-b="version">Set Version</button><button class="small" data-b="tags">Set Tags</button>' +
+      '<button class="small" data-b="status">Set Status</button><button class="small" data-b="copy">Copy</button>' +
+      '<button class="small" data-b="clear">Clear</button></div>' +
+      '<div id="pv-list"></div>';
+    $('#pv-add', main).addEventListener('click', function () {
+      typePicker(function (t) { var el = createElement(t, pid); openElement(el.id); }, 'Add element to ' + pr.name);
+    });
+    $('#pv-export', main).addEventListener('click', function () { exportProject(pid); });
+    $('#pv-delproj', main).addEventListener('click', function () {
+      confirmDlg('Delete project', 'Move "' + pr.name + '" and its elements to Trash?', 'Move to Trash')
+        .then(function (yes) {
+          if (!yes) return;
+          var owned = allElements().filter(function (e) { return e.home === pid; });
+          owned.forEach(function (e) { closeTab(e.id, true); delete ws().elements[e.id]; });
+          ws().trash.push({ kind: 'project', at: MPStore.nowISO(), project: MPStore.deepCopy(pr), elements: owned });
+          delete ws().projects[pid];
+          ws().projectOrder = ws().projectOrder.filter(function (x) { return x !== pid; });
+          MPStore.touch(); ui.mainView = { kind: 'home' }; renderMain(); renderPanel();
+        });
+    });
+    var draw = function () {
+      var q = ($('#pv-q', main).value || '').toLowerCase();
+      var group = $('#pv-group', main).value, filter = $('#pv-filter', main).value;
+      var list = els.filter(function (e) {
+        return (!filter || e.type === filter) &&
+          (!q || e.title.toLowerCase().indexOf(q) >= 0 || e.tags.join(' ').toLowerCase().indexOf(q) >= 0);
+      });
+      var box = $('#pv-list', main); box.innerHTML = '';
+      var groups = {};
+      list.forEach(function (e) {
+        var key = 'All';
+        if (group === 'version') key = e.version;
+        else if (group === 'type') key = TYPES[e.type].label;
+        else if (group === 'date') key = (e.modified || '').slice(0, 10);
+        else if (group === 'tag') key = e.tags.length ? e.tags.join(', ') : '(no tags)';
+        (groups[key] = groups[key] || []).push(e);
+      });
+      Object.keys(groups).sort().forEach(function (key) {
+        if (group !== 'none') {
+          var h = document.createElement('h4'); h.textContent = key; box.appendChild(h);
+        }
+        groups[key].sort(function (a, b) { return a.title.localeCompare(b.title); }).forEach(function (e) {
+          box.appendChild(elementListItem(e, {
+            checkbox: true, checked: !!sel[e.id],
+            onCheck: function (el2, on) { sel[el2.id] = on; drawBulk(); },
+            onClick: function (el2) {
+              ui.inspectorEid = el2.id; ui.inspectorOpen = true; renderInspector();
+              openElement(el2.id);
+            }
+          }));
+        });
+      });
+      if (!list.length) box.innerHTML = '<p class="muted">No elements match.</p>';
+      drawBulk();
+    };
+    var drawBulk = function () {
+      var n = Object.keys(sel).filter(function (k) { return sel[k]; }).length;
+      $('#pv-bulk', main).classList.toggle('hidden', n === 0);
+      $('#pv-bulk-n', main).textContent = n + ' selected';
+    };
+    $$('#pv-bulk [data-b]', main).forEach(function (b) {
+      b.addEventListener('click', function () {
+        var action = b.getAttribute('data-b');
+        var chosen = els.filter(function (e) { return sel[e.id]; });
+        if (action === 'clear') { ui.projectSel[pid] = {}; draw(); return; }
+        if (action === 'copy') {
+          chosen.forEach(function (e) {
+            var c = MPStore.deepCopy(e);
+            c.id = MPStore.uid('el'); c.title = e.title + ' (copy)';
+            c.created = MPStore.nowISO(); c.modified = MPStore.nowISO(); c.history = [];
+            ws().elements[c.id] = c;
+          });
+          MPStore.touch(); draw(); toast('Copied ' + chosen.length + ' element(s).'); return;
+        }
+        if (action === 'version' || action === 'tags') {
+          promptDlg('Bulk ' + action, action === 'version' ? 'Version (e.g. v2)' : 'Tags, comma separated', '')
+            .then(function (v) {
+              if (v == null) return;
+              chosen.forEach(function (e) {
+                if (action === 'version') e.version = v.trim() || e.version;
+                else e.tags = v.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+                touchEl(e);
+              });
+              draw();
+            });
+          return;
+        }
+        if (action === 'status') {
+          var m = openModal('Bulk status', STATUSES.map(function (s) {
+            return '<button data-s="' + s + '" style="margin:0.2rem">' + s + '</button>';
+          }).join(''), [{ label: 'Cancel' }]);
+          $$('button[data-s]', m).forEach(function (bb) {
+            bb.addEventListener('click', function () {
+              chosen.forEach(function (e) { e.status = bb.getAttribute('data-s'); touchEl(e); });
+              closeModal(); draw();
+            });
+          });
+        }
+      });
+    });
+    ['pv-q', 'pv-group', 'pv-filter'].forEach(function (id) {
+      $('#' + id, main).addEventListener('input', draw);
+      $('#' + id, main).addEventListener('change', draw);
+    });
+    draw();
+  }
+
+  /* ---------------- inspector ---------------- */
+  function renderInspector() {
+    var ins = $('#inspector');
+    var el = ui.inspectorEid ? getEl(ui.inspectorEid) : null;
+    if (!ui.inspectorOpen || !el) { ins.classList.add('hidden'); ins.innerHTML = ''; return; }
+    ins.classList.remove('hidden');
+    var linked = findLinked(el);
+    ins.innerHTML =
+      '<div class="row spread"><h2>Properties</h2><button class="small" id="ins-close">Collapse</button></div>' +
+      '<label>Title</label><input type="text" id="ins-title" value="' + esc(el.title) + '">' +
+      '<label>Type</label><div>' + TYPES[el.type].icon + ' ' + TYPES[el.type].label + '</div>' +
+      '<label>Version</label><input type="text" id="ins-version" value="' + esc(el.version) + '">' +
+      '<label>Status</label><select id="ins-status">' + STATUSES.map(function (s) {
+        return '<option' + (s === el.status ? ' selected' : '') + '>' + s + '</option>';
+      }).join('') + '</select>' +
+      '<label>Tags (comma separated)</label><input type="text" id="ins-tags" value="' + esc(el.tags.join(', ')) + '">' +
+      '<label>Description</label><textarea id="ins-desc" rows="3">' + esc(el.description) + '</textarea>' +
+      '<label>Lives in</label><div>' + esc(homeLabel(el)) + '</div>' +
+      '<div class="muted" style="margin-top:0.4rem">Created ' + fmtDate(el.created) + '<br>Modified ' + fmtDate(el.modified) + '</div>' +
+      '<div class="row" style="margin-top:0.6rem"><button class="small" id="ins-open">Open</button>' +
+      (el.home === 'idea' ? '<button class="small" id="ins-launch">Launch Project from this idea</button>' : '') +
+      '<button class="small" id="ins-dup">Duplicate</button>' +
+      '<button class="small danger" id="ins-del">Delete</button></div>' +
+      '<h3 style="margin-bottom:0.3rem">Linked elements</h3><div id="ins-linked">' +
+      (linked.length ? '' : '<span class="muted">None yet. Checklist and timeline items can attach references.</span>') + '</div>' +
+      '<h3 style="margin-bottom:0.3rem">History</h3><div id="ins-history">' +
+      ((el.history && el.history.length) ? '' : '<span class="muted">No snapshots yet.</span>') + '</div>';
+    $('#ins-close', ins).addEventListener('click', function () { ui.inspectorOpen = false; renderInspector(); });
+    var bind = function (id, fn) {
+      $(id, ins).addEventListener('change', function (e) { fn(e.target.value); touchEl(el); renderTabs(); });
+    };
+    bind('#ins-title', function (v) { el.title = v; });
+    bind('#ins-version', function (v) { el.version = v; });
+    bind('#ins-status', function (v) { el.status = v; });
+    bind('#ins-tags', function (v) { el.tags = v.split(',').map(function (s) { return s.trim(); }).filter(Boolean); });
+    bind('#ins-desc', function (v) { el.description = v; });
+    $('#ins-open', ins).addEventListener('click', function () { openElement(el.id); });
+    var launch = $('#ins-launch', ins);
+    if (launch) launch.addEventListener('click', function () { newProjectFlow(el); });
+    $('#ins-dup', ins).addEventListener('click', function () {
+      var c = MPStore.deepCopy(el);
+      c.id = MPStore.uid('el'); c.title = el.title + ' (copy)'; c.history = [];
+      c.created = MPStore.nowISO(); c.modified = MPStore.nowISO();
+      ws().elements[c.id] = c; MPStore.touch(); openElement(c.id); toast('Duplicated.');
+    });
+    $('#ins-del', ins).addEventListener('click', function () {
+      confirmDlg('Delete element', 'Move "' + el.title + '" to Trash?', 'Move to Trash').then(function (yes) {
+        if (yes) { deleteElementToTrash(el); renderMain(); renderPanel(); }
+      });
+    });
+    var lk = $('#ins-linked', ins);
+    linked.forEach(function (other) {
+      var chip = document.createElement('button');
+      chip.className = 'chip';
+      chip.innerHTML = TYPES[other.type].icon + ' ' + esc(other.title);
+      chip.addEventListener('click', function () { openElement(other.id); });
+      lk.appendChild(chip);
+    });
+    var hs = $('#ins-history', ins);
+    (el.history || []).slice().reverse().forEach(function (snap, ri) {
+      var idx = el.history.length - 1 - ri;
+      var d = document.createElement('div');
+      d.className = 'row spread';
+      d.innerHTML = '<span class="muted">' + esc(snap.label) + ' · ' + fmtDate(snap.at) + '</span>' +
+        '<button class="small">Restore</button>';
+      $('button', d).addEventListener('click', function () {
+        confirmDlg('Restore snapshot', 'Replace the current content with this snapshot? Your current content is parked as a new snapshot first.', 'Restore')
+          .then(function (yes) {
+            if (!yes) return;
+            parkHistory(el, 'Before restore');
+            el.data = MPStore.deepCopy(snap.data);
+            el.history.splice(idx, 1);
+            touchEl(el); snapshotBaseline(el);
+            renderMain(); renderInspector();
+          });
+      });
+      hs.appendChild(d);
+    });
+  }
+  function findLinked(el) {
+    var out = [], seen = {};
+    function refScan(holder) {
+      (holder || []).forEach(function (it) {
+        (it.refs || []).forEach(function (rid) {
+          if (rid !== el.id && getEl(rid) && !seen[rid]) { seen[rid] = 1; out.push(getEl(rid)); }
+        });
+        if (it.refs && it.refs.indexOf(el.id) >= 0) { /* reverse handled by caller scan */ }
+      });
+    }
+    allElements().forEach(function (e) {
+      var linked = false;
+      if (e.type === 'checklist') (e.data.items || []).forEach(function (it) {
+        if ((it.refs || []).indexOf(el.id) >= 0) linked = true;
+        if (e.id === el.id) refScan([it]);
+      });
+      if (e.type === 'timeline') (e.data.entries || []).forEach(function (it) {
+        if ((it.refs || []).indexOf(el.id) >= 0) linked = true;
+        if (e.id === el.id) refScan([it]);
+      });
+      if (linked && e.id !== el.id && !seen[e.id]) { seen[e.id] = 1; out.push(e); }
+    });
+    return out;
+  }
+
+  /* ---------------- global search ---------------- */
+  function openSearch() {
+    var root = $('#search-root');
+    root.innerHTML = '<div class="search-back"><div class="search-box">' +
+      '<input type="search" id="gs-q" placeholder="Search elements and projects…" style="width:100%">' +
+      '<div id="gs-list" style="margin-top:0.5rem"></div></div></div>';
+    var inp = $('#gs-q', root); inp.focus();
+    var draw = function () {
+      var q = inp.value.toLowerCase().trim();
+      var list = $('#gs-list', root); list.innerHTML = '';
+      if (!q) return;
+      var hits = allElements().filter(function (e) {
+        return e.title.toLowerCase().indexOf(q) >= 0 || e.type.indexOf(q) >= 0 ||
+          e.tags.join(' ').toLowerCase().indexOf(q) >= 0 ||
+          (e.description || '').toLowerCase().indexOf(q) >= 0;
+      }).slice(0, 20);
+      ws().projectOrder.forEach(function (pid) {
+        var pr = ws().projects[pid];
+        if (pr && pr.name.toLowerCase().indexOf(q) >= 0) {
+          var d = document.createElement('div');
+          d.className = 'list-item card';
+          d.innerHTML = '<span class="type-ic">🗂</span><span class="t">' + esc(pr.name) + '</span><span class="meta muted">Project</span>';
+          d.addEventListener('click', function () { root.innerHTML = ''; showProject(pid); });
+          list.appendChild(d);
+        }
+      });
+      hits.forEach(function (el) {
+        var item = elementListItem(el, { onClick: function () { root.innerHTML = ''; openElement(el.id); } });
+        list.appendChild(item);
+      });
+      if (!hits.length) list.innerHTML = '<p class="muted">No matches.</p>';
+    };
+    inp.addEventListener('input', draw);
+    $('.search-back', root).addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) root.innerHTML = '';
+    });
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Escape') root.innerHTML = ''; });
+  }
+
+  /* ---------------- settings panel ---------------- */
+  function restrictionRow(label, key, values) {
+    var cur = priv()[key];
+    return '<label>' + esc(label) + '</label><div class="row">' + values.map(function (v) {
+      return '<button class="small' + (cur === v[0] ? ' toggle-on' : '') + '" data-rk="' + key +
+        '" data-rv="' + v[0] + '">' + v[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function renderSettingsPanel(p) {
+    var st = ws().settings;
+    var pv = priv();
+    var privacyBody;
+    if (pv.pin && !ui.privacyUnlocked) {
+      privacyBody = '<p class="muted">This section is PIN-locked.</p>' +
+        '<button class="small" id="pv-unlock">Unlock with PIN</button>';
+    } else {
+      privacyBody =
+        restrictionRow('Browser', 'browser', [
+          ['enabled', 'Enabled'], ['allowlist', 'Allowlist only'],
+          ['disabled', 'Disabled'], ['disabled_pin', 'Disabled + PIN']]) +
+        (pv.browser === 'allowlist'
+          ? '<label>Approved domains (one per line)</label><textarea id="pv-allow" rows="3">' +
+            esc(pv.allowlist.join('\n')) + '</textarea>' : '') +
+        restrictionRow('File upload', 'upload', [
+          ['allowed', 'Allowed'], ['blocked', 'Blocked'], ['blocked_pin', 'Blocked + PIN']]) +
+        restrictionRow('External links', 'extLinks', [
+          ['allowed', 'Allowed'], ['blocked', 'Blocked'], ['blocked_pin', 'Blocked + PIN']]) +
+        restrictionRow('Video in browser panel', 'video', [
+          ['allowed', 'Allowed'], ['blocked', 'Blocked'], ['blocked_pin', 'Blocked + PIN']]) +
+        '<div class="row" style="margin-top:0.6rem">' +
+        (pv.pin ? '<button class="small" id="pv-changepin">Change PIN</button><button class="small" id="pv-lock">Lock section</button>'
+                : '<button class="small" id="pv-createpin">Create PIN</button>') + '</div>' +
+        '<p class="muted">Empty Trash and Delete forever always ask for the PIN when one is set.</p>';
+    }
+    p.innerHTML =
+      '<h2>Settings</h2>' +
+      '<label>Theme</label><div class="row">' +
+      [['dark', 'Dark Pro'], ['light', 'Light'], ['pastel', 'Pastel'], ['eink', 'E Ink']].map(function (t) {
+        return '<button class="small' + (st.theme === t[0] ? ' toggle-on' : '') + '" data-theme="' + t[0] + '">' + t[1] + '</button>';
+      }).join('') + '</div>' +
+      '<label>Font size</label><div class="row">' +
+      [90, 100, 112, 125].map(function (f) {
+        return '<button class="small' + (st.fontSize === f ? ' toggle-on' : '') + '" data-font="' + f + '">' + f + '%</button>';
+      }).join('') + '</div>' +
+      '<label>Links open in</label><div class="row">' +
+      '<button class="small' + (st.linkHandling === 'external' ? ' toggle-on' : '') + '" data-link="external">External browser</button>' +
+      '<button class="small' + (st.linkHandling === 'internal' ? ' toggle-on' : '') + '" data-link="internal">In-app Browser panel</button></div>' +
+      '<h3>Storage</h3>' +
+      '<p class="muted" id="set-storage-mode"></p>' +
+      (S.fsSupported ? '<button class="small" id="set-folder">Choose / connect a folder…</button>' :
+        '<p class="muted">This browser cannot open local folders; the workspace lives in this browser. Use Backup / Export to move it.</p>') +
+      '<div class="row" style="margin-top:0.5rem"><button class="small" id="set-backup">Backup snapshot (zip)</button>' +
+      '<button class="small" id="set-import">Import project zip</button>' +
+      '<input type="file" id="set-import-file" accept=".zip" class="hidden"></div>' +
+      '<h3>Privacy and Parental Controls</h3><div id="pv-body">' + privacyBody + '</div>' +
+      '<h3>Data</h3>' +
+      '<div class="row"><button class="small" id="set-sample">Reset to sample data</button>' +
+      '<button class="small danger" id="set-wipe">Erase everything</button></div>';
+    $('#set-storage-mode', p).textContent = S.mode === 'folder'
+      ? 'Folder: "' + S.folderName + '" (synced by Syncthing if the folder is shared).'
+      : 'This browser only.';
+    $$('[data-theme]', p).forEach(function (b) {
+      b.addEventListener('click', function () {
+        st.theme = b.getAttribute('data-theme'); applyTheme(); MPStore.touch(); renderSettingsPanel(p);
+      });
+    });
+    $$('[data-font]', p).forEach(function (b) {
+      b.addEventListener('click', function () {
+        st.fontSize = parseInt(b.getAttribute('data-font'), 10); applyTheme(); MPStore.touch(); renderSettingsPanel(p);
+      });
+    });
+    $$('[data-link]', p).forEach(function (b) {
+      b.addEventListener('click', function () {
+        st.linkHandling = b.getAttribute('data-link'); MPStore.touch(); renderSettingsPanel(p);
+      });
+    });
+    var fb = $('#set-folder', p);
+    if (fb) fb.addEventListener('click', function () {
+      MPStore.connectFolder().then(function () { renderAll(); toast('Folder connected.'); })
+        .catch(function (e) { toast(e.message); });
+    });
+    $('#set-backup', p).addEventListener('click', backupZip);
+    $('#set-import', p).addEventListener('click', function () { $('#set-import-file', p).click(); });
+    $('#set-import-file', p).addEventListener('change', function (e) {
+      if (e.target.files[0]) importProjectZip(e.target.files[0]);
+      e.target.value = '';
+    });
+    var unlock = $('#pv-unlock', p);
+    if (unlock) unlock.addEventListener('click', function () {
+      askPin('Unlock Privacy and Parental Controls.').then(function (ok) {
+        if (ok) { ui.privacyUnlocked = true; renderSettingsPanel(p); }
+      });
+    });
+    $$('#pv-body [data-rk]', p).forEach(function (b) {
+      b.addEventListener('click', function () {
+        setRestriction(b.getAttribute('data-rk'), b.getAttribute('data-rv'))
+          .then(function () { renderSettingsPanel(p); renderRail(); });
+      });
+    });
+    var allow = $('#pv-allow', p);
+    if (allow) allow.addEventListener('change', function () {
+      pv.allowlist = allow.value.split('\n').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
+      MPStore.touch();
+    });
+    var cp = $('#pv-createpin', p);
+    if (cp) cp.addEventListener('click', function () {
+      createPin().then(function () { ui.privacyUnlocked = true; renderSettingsPanel(p); });
+    });
+    var chp = $('#pv-changepin', p);
+    if (chp) chp.addEventListener('click', function () {
+      askPin('Enter the current PIN.').then(function (ok) {
+        if (!ok) return;
+        priv().pin = null;
+        createPin().then(function () { renderSettingsPanel(p); });
+      });
+    });
+    var lock = $('#pv-lock', p);
+    if (lock) lock.addEventListener('click', function () { ui.privacyUnlocked = false; renderSettingsPanel(p); });
+    $('#set-sample', p).addEventListener('click', function () {
+      confirmDlg('Reset to sample data', 'Replace the whole workspace with the sample data? Current work is lost.', 'Reset')
+        .then(function (yes) {
+          if (!yes) return;
+          var keepSettings = ws().settings;
+          S.ws = MPSample.build(); S.ws.settings = keepSettings;
+          ui.tabs = []; ui.activeEid = null; ui.mainView = { kind: 'home' };
+          MPStore.flushSave(); renderAll(); toast('Sample data loaded.');
+        });
+    });
+    $('#set-wipe', p).addEventListener('click', function () {
+      confirmDlg('Erase everything', 'Delete all projects, ideas and settings from this workspace?', 'Erase')
+        .then(function (yes) {
+          if (!yes) return;
+          var keepSettings = ws().settings;
+          S.ws = MPStore.emptyWorkspace(); S.ws.settings = keepSettings;
+          ui.tabs = []; ui.activeEid = null; ui.mainView = { kind: 'home' };
+          MPStore.flushSave(); renderAll();
+        });
+    });
+  }
+  function applyTheme() {
+    var st = ws().settings;
+    document.documentElement.setAttribute('data-theme', st.theme);
+    document.documentElement.style.setProperty('--fontscale', String(st.fontSize / 100));
+  }
+
+  /* ---------------- zip transfer ---------------- */
+  function downloadBlob(blob, name) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 400);
+  }
+  function addElementToZip(zip, el, folder) {
+    zip.file(folder + 'elements/' + el.id + '.json', JSON.stringify(el, null, 2));
+    if (el.data && el.data.assetFile) {
+      return MPStore.readAsset(el).then(function (blob) {
+        if (blob) return zip.file(folder + 'assets/' + el.data.assetFile, blob);
+      });
+    }
+    return Promise.resolve();
+  }
+  function backupZip() {
+    var zip = new JSZip();
+    zip.file('maker-place.json', JSON.stringify({ format: 1, app: 'Maker Place' }, null, 2));
+    zip.file('settings.json', JSON.stringify({
+      settings: ws().settings, browserNotes: ws().browserNotes, browserDests: ws().browserDests
+    }, null, 2));
+    zip.file('trash.json', JSON.stringify(ws().trash, null, 2));
+    var chain = Promise.resolve();
+    ws().projectOrder.forEach(function (pid) {
+      var pr = ws().projects[pid]; if (!pr) return;
+      zip.file('projects/' + pid + '/project.json', JSON.stringify(pr, null, 2));
+      allElements().filter(function (e) { return e.home === pid; }).forEach(function (el) {
+        chain = chain.then(function () { return addElementToZip(zip, el, 'projects/' + pid + '/'); });
+      });
+    });
+    allElements().filter(function (e) { return e.home === 'idea'; }).forEach(function (el) {
+      zip.file('ideas/' + el.id + '.json', JSON.stringify(el, null, 2));
+      if (el.data && el.data.assetFile) {
+        chain = chain.then(function () {
+          return MPStore.readAsset(el).then(function (blob) {
+            if (blob) zip.file('ideas/assets/' + el.data.assetFile, blob);
+          });
+        });
+      }
+    });
+    chain.then(function () { return zip.generateAsync({ type: 'blob' }); })
+      .then(function (blob) {
+        downloadBlob(blob, 'maker-place-backup-' + new Date().toISOString().slice(0, 10) + '.zip');
+        toast('Backup downloaded.');
+      }).catch(function (e) { toast('Backup failed: ' + e.message); });
+  }
+  function exportProject(pid) {
+    var pr = ws().projects[pid]; if (!pr) return;
+    var zip = new JSZip();
+    zip.file('maker-place.json', JSON.stringify({ format: 1, app: 'Maker Place' }, null, 2));
+    zip.file('project.json', JSON.stringify(pr, null, 2));
+    var chain = Promise.resolve();
+    allElements().filter(function (e) { return e.home === pid; }).forEach(function (el) {
+      chain = chain.then(function () { return addElementToZip(zip, el, ''); });
+    });
+    chain.then(function () { return zip.generateAsync({ type: 'blob' }); })
+      .then(function (blob) {
+        downloadBlob(blob, pr.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '.zip');
+        toast('Project exported.');
+      }).catch(function (e) { toast('Export failed: ' + e.message); });
+  }
+  function importProjectZip(file) {
+    JSZip.loadAsync(file).then(function (zip) {
+      var projFile = zip.file('project.json');
+      var nested = Object.keys(zip.files).filter(function (n) { return /\/project\.json$/.test(n); })[0];
+      var pf = projFile || (nested ? zip.files[nested] : null);
+      if (!pf) throw new Error('No project.json in this zip.');
+      var base = pf.name.replace(/project\.json$/, '');
+      return pf.async('text').then(function (t) {
+        var pr = JSON.parse(t);
+        var oldId = pr.id;
+        pr.id = MPStore.uid('proj');
+        pr.name = pr.name + ' (imported)';
+        ws().projects[pr.id] = pr; ws().projectOrder.push(pr.id);
+        var elFiles = Object.keys(zip.files).filter(function (n) {
+          return n.indexOf(base + 'elements/') === 0 && /\.json$/.test(n);
+        });
+        var chain = Promise.resolve();
+        elFiles.forEach(function (n) {
+          chain = chain.then(function () {
+            return zip.files[n].async('text').then(function (et) {
+              var el = JSON.parse(et);
+              el.home = pr.id;
+              ws().elements[el.id] = el;
+              if (el.data && el.data.assetFile) {
+                var af = zip.file(base + 'assets/' + el.data.assetFile);
+                if (af) {
+                  return af.async('blob').then(function (blob) { return MPStore.saveAsset(el, blob); });
+                }
+              }
+            });
+          });
+        });
+        return chain.then(function () {
+          MPStore.touch(); renderAll();
+          toast('Imported "' + pr.name + '" (was ' + oldId + ').');
+        });
+      });
+    }).catch(function (e) { toast('Import failed: ' + e.message); });
+  }
+
+  /* ---------------- browser panel ---------------- */
+  var browserCurrent = null;
+  function youtubeId(url) {
+    var m = String(url).match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([\w\-]{6,})/);
+    return m ? m[1] : null;
+  }
+  function hostOf(url) {
+    try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
+  }
+  function allowlistOk(url) {
+    if (priv().browser !== 'allowlist') return true;
+    var host = hostOf(url);
+    return priv().allowlist.some(function (d) { return host === d || host.endsWith('.' + d); });
+  }
+  function setBrowserDest(url) {
+    browserCurrent = url;
+    if (ui.panel === 'browser') renderPanel();
+  }
+  function renderBrowserPanel(p) {
+    var dests = ws().browserDests;
+    if (!browserCurrent && dests.length) browserCurrent = dests[0].url;
+    var url = browserCurrent;
+    p.innerHTML = '<h2>Browser</h2>' +
+      '<div class="row"><input type="url" id="br-url" class="grow" placeholder="https://…" value="' + esc(url || '') + '">' +
+      '<button class="small primary" id="br-go">Go</button></div>' +
+      '<div id="br-dests" style="margin:0.5rem 0"></div>' +
+      '<div id="br-view"></div>' +
+      '<h3>Notes for this page</h3><div id="br-notes"></div>' +
+      '<div class="row"><input type="text" id="br-ts" placeholder="0:00" style="width:64px">' +
+      '<input type="text" id="br-note" class="grow" placeholder="Add a note for this page/video…">' +
+      '<button class="small" id="br-addnote">Add</button></div>' +
+      '<p class="muted">Notes stay with this exact page or video.</p>';
+    var dl = $('#br-dests', p);
+    dests.forEach(function (d) {
+      var chip = document.createElement('button');
+      chip.className = 'chip' + (d.url === url ? ' toggle-on' : '');
+      chip.textContent = d.label || d.url;
+      chip.addEventListener('click', function () { browserCurrent = d.url; renderBrowserPanel(p); });
+      dl.appendChild(chip);
+    });
+    var go = function () {
+      var u = $('#br-url', p).value.trim();
+      if (!u) return;
+      if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+      if (!dests.some(function (d) { return d.url === u; })) {
+        ws().browserDests.push({ url: u, label: hostOf(u) || u });
+        MPStore.touch();
+      }
+      browserCurrent = u; renderBrowserPanel(p);
+    };
+    $('#br-go', p).addEventListener('click', go);
+    $('#br-url', p).addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
+    var view = $('#br-view', p);
+    if (!url) view.innerHTML = '<p class="muted">Enter an address to start.</p>';
+    else if (!allowlistOk(url)) {
+      view.innerHTML = '<div class="card warn-text">This site is not on the approved list.</div>';
+    } else {
+      var vid = youtubeId(url);
+      if (vid && videoBlocked()) {
+        view.innerHTML = '<div class="card"><strong>Video is disabled</strong><p class="muted">Pages still load; video playback is blocked in Privacy settings.</p></div>';
+      } else if (vid) {
+        view.innerHTML = '<iframe class="browser-frame" src="https://www.youtube.com/embed/' + vid +
+          '" allowfullscreen title="Video"></iframe>';
+      } else {
+        view.innerHTML = '<iframe class="browser-frame" src="' + esc(url) + '" title="Page"></iframe>' +
+          '<p class="muted">If the page stays blank, the site refuses to load inside another page. ' +
+          '<button class="small" id="br-ext">Open in a new tab</button></p>';
+        var ext = $('#br-ext', p);
+        if (ext) ext.addEventListener('click', function () { openExternal(url); });
+      }
+    }
+    var notes = (ws().browserNotes[url] || []);
+    var nl = $('#br-notes', p);
+    if (!notes.length) nl.innerHTML = '<p class="muted">No notes for this page yet.</p>';
+    notes.forEach(function (n, i) {
+      var d = document.createElement('div');
+      d.className = 'note-row';
+      d.innerHTML = (n.ts ? '<strong>' + esc(n.ts) + '</strong> ' : '') + esc(n.text) +
+        ' <button class="small danger" style="float:right">×</button>';
+      $('button', d).addEventListener('click', function () {
+        notes.splice(i, 1); MPStore.touch(); renderBrowserPanel(p);
+      });
+      nl.appendChild(d);
+    });
+    $('#br-addnote', p).addEventListener('click', function () {
+      var text = $('#br-note', p).value.trim(); if (!text || !url) return;
+      (ws().browserNotes[url] = ws().browserNotes[url] || []).push({
+        at: MPStore.nowISO(), ts: $('#br-ts', p).value.trim(), text: text
+      });
+      MPStore.touch(); renderBrowserPanel(p);
+    });
+  }
+
+  /* ---------------- calc panel ---------------- */
+  function renderCalcPanel(p) {
+    p.innerHTML = '<h2>Calc</h2>' +
+      '<div class="card"><strong>Calculator</strong>' +
+      '<div class="row" style="margin:0.4rem 0"><input type="text" id="calc-expr" class="grow" placeholder="e.g. (12.5*4)/2 + 3^2">' +
+      '<button class="small primary" id="calc-go">=</button></div>' +
+      '<div id="calc-out" style="font-size:1.2em;font-weight:700"></div>' +
+      '<div id="calc-keys" class="row"></div></div>' +
+      '<div class="card"><strong>Length</strong><div class="row">' +
+      '<input type="number" id="cv-len-v" class="narrow"><select id="cv-len-a">' +
+      ['mm', 'cm', 'm', 'in', 'ft'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select>→' +
+      '<select id="cv-len-b">' + ['mm', 'cm', 'm', 'in', 'ft'].map(function (u, i) { return '<option' + (i === 3 ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
+      '<strong id="cv-len-out"></strong></div></div>' +
+      '<div class="card"><strong>Weight</strong><div class="row">' +
+      '<input type="number" id="cv-w-v" class="narrow"><select id="cv-w-a">' +
+      ['g', 'kg', 'oz', 'lb'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select>→' +
+      '<select id="cv-w-b">' + ['g', 'kg', 'oz', 'lb'].map(function (u, i) { return '<option' + (i === 2 ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
+      '<strong id="cv-w-out"></strong></div></div>' +
+      '<div class="card"><strong>Temperature</strong><div class="row">' +
+      '<input type="number" id="cv-t-v" class="narrow"><select id="cv-t-a"><option>°C</option><option>°F</option><option>K</option></select>→' +
+      '<select id="cv-t-b"><option>°C</option><option selected>°F</option><option>K</option></select>' +
+      '<strong id="cv-t-out"></strong></div></div>' +
+      '<div class="card"><strong>Filament cost</strong>' +
+      '<label>Spool price ($)</label><input type="number" id="cv-f-p" class="narrow" value="20">' +
+      '<label>Spool weight (g)</label><input type="number" id="cv-f-w" class="narrow" value="1000">' +
+      '<label>Used (g)</label><input type="number" id="cv-f-u" class="narrow" value="85">' +
+      '<p>Cost of print: <strong id="cv-f-out"></strong></p></div>';
+    var expr = $('#calc-expr', p), out = $('#calc-out', p);
+    var run = function () {
+      try {
+        var v = MPFormula.evaluate(expr.value, function (n) {
+          var e = new Error('Unknown name "' + n + '"'); e.code = 'unknown'; throw e;
+        });
+        out.textContent = '= ' + MPFormula.fmt(v);
+      } catch (e) { out.textContent = '⚠ ' + e.message; }
+    };
+    $('#calc-go', p).addEventListener('click', run);
+    expr.addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
+    ['7', '8', '9', '/', '4', '5', '6', '*', '1', '2', '3', '-', '0', '.', '(', ')', '+', '^', 'C'].forEach(function (k) {
+      var b = document.createElement('button');
+      b.className = 'small'; b.textContent = k;
+      b.addEventListener('click', function () {
+        if (k === 'C') expr.value = ''; else expr.value += k;
+        expr.focus();
+      });
+      $('#calc-keys', p).appendChild(b);
+    });
+    var LEN = { mm: 1, cm: 10, m: 1000, in: 25.4, ft: 304.8 };
+    var conv = function (vId, aId, bId, outId, table) {
+      var upd = function () {
+        var v = parseFloat($(vId, p).value);
+        if (isNaN(v)) { $(outId, p).textContent = ''; return; }
+        $(outId, p).textContent = MPFormula.fmt(v * table[$(aId, p).value] / table[$(bId, p).value]) + ' ' + $(bId, p).value;
+      };
+      [vId, aId, bId].forEach(function (id) { $(id, p).addEventListener('input', upd); $(id, p).addEventListener('change', upd); });
+      upd();
+    };
+    conv('#cv-len-v', '#cv-len-a', '#cv-len-b', '#cv-len-out', LEN);
+    conv('#cv-w-v', '#cv-w-a', '#cv-w-b', '#cv-w-out', { g: 1, kg: 1000, oz: 28.3495, lb: 453.592 });
+    var tUpd = function () {
+      var v = parseFloat($('#cv-t-v', p).value);
+      if (isNaN(v)) { $('#cv-t-out', p).textContent = ''; return; }
+      var a = $('#cv-t-a', p).value, b = $('#cv-t-b', p).value;
+      var c = a === '°C' ? v : a === '°F' ? (v - 32) * 5 / 9 : v - 273.15;
+      var r = b === '°C' ? c : b === '°F' ? c * 9 / 5 + 32 : c + 273.15;
+      $('#cv-t-out', p).textContent = MPFormula.fmt(r) + ' ' + b;
+    };
+    ['#cv-t-v', '#cv-t-a', '#cv-t-b'].forEach(function (id) { $(id, p).addEventListener('input', tUpd); $(id, p).addEventListener('change', tUpd); });
+    var fUpd = function () {
+      var price = parseFloat($('#cv-f-p', p).value), w = parseFloat($('#cv-f-w', p).value), u = parseFloat($('#cv-f-u', p).value);
+      $('#cv-f-out', p).textContent = (isNaN(price) || !w || isNaN(u)) ? '' : '$' + (price / w * u).toFixed(2);
+    };
+    ['#cv-f-p', '#cv-f-w', '#cv-f-u'].forEach(function (id) { $(id, p).addEventListener('input', fUpd); });
+    fUpd();
+  }
+
+  /* ---------------- reference picker ---------------- */
+  function refPicker(cb) {
+    var m = openModal('Attach a reference',
+      '<input type="search" id="rp-q" placeholder="Search ideas and elements…" style="width:100%">' +
+      '<div id="rp-list" style="margin-top:0.5rem"></div>', [{ label: 'Cancel' }]);
+    var draw = function () {
+      var q = ($('#rp-q', m).value || '').toLowerCase();
+      var box = $('#rp-list', m); box.innerHTML = '';
+      var byType = {};
+      allElements().forEach(function (e) {
+        if (q && e.title.toLowerCase().indexOf(q) < 0 && e.type.indexOf(q) < 0) return;
+        (byType[e.type] = byType[e.type] || []).push(e);
+      });
+      Object.keys(byType).sort().forEach(function (t) {
+        var h = document.createElement('h4');
+        h.textContent = TYPES[t].label; box.appendChild(h);
+        byType[t].forEach(function (e) {
+          var b = document.createElement('button');
+          b.className = 'list-item card';
+          b.innerHTML = '<span class="type-ic">' + TYPES[t].icon + '</span><span class="grow"><span class="t">' +
+            esc(e.title) + '</span><br><span class="meta">' + esc(homeLabel(e)) + ' · ' + esc(e.version) + '</span></span>';
+          b.addEventListener('click', function () { closeModal(); cb(e); });
+          box.appendChild(b);
+        });
+      });
+      if (!box.children.length) box.innerHTML = '<p class="muted">Nothing matches.</p>';
+    };
+    $('#rp-q', m).addEventListener('input', draw);
+    draw();
+  }
+  function refChips(holder, item, rerender) {
+    var wrap = document.createElement('span');
+    (item.refs || []).forEach(function (rid) {
+      var target = getEl(rid);
+      var chip = document.createElement('button');
+      chip.className = 'chip' + (target ? '' : ' broken');
+      chip.innerHTML = (target ? TYPES[target.type].icon + ' ' + esc(target.title) : '⚠ missing reference') +
+        ' <span class="x">×</span>';
+      chip.addEventListener('click', function (e) {
+        if (e.target.closest('.x')) {
+          item.refs = item.refs.filter(function (r) { return r !== rid; });
+          rerender(); return;
+        }
+        if (target) openElement(rid);
+      });
+      wrap.appendChild(chip);
+    });
+    var add = document.createElement('button');
+    add.className = 'chip'; add.textContent = '+ Reference';
+    add.addEventListener('click', function () {
+      refPicker(function (e) {
+        item.refs = item.refs || [];
+        if (item.refs.indexOf(e.id) < 0) item.refs.push(e.id);
+        rerender();
+      });
+    });
+    wrap.appendChild(add);
+    return wrap;
+  }
+
+  /* ---------------- editors: simple types ---------------- */
+  function editorHead(el, extra) {
+    return '<div class="row spread"><h2 style="margin:0">' + TYPES[el.type].icon + ' ' + esc(el.title) +
+      '</h2><span class="muted">' + esc(homeLabel(el)) + ' · ' + esc(el.version) + ' · ' + esc(el.status) + '</span></div>' +
+      (extra || '');
+  }
+  function renderEditor(main, el) {
+    var fn = EDITORS[el.type];
+    if (fn) fn(main, el);
+    else main.innerHTML = editorHead(el) + '<p class="muted">No editor for this type.</p>';
+  }
+  var EDITORS = {};
+  EDITORS.note = function (main, el) {
+    main.innerHTML = editorHead(el) +
+      '<textarea id="ed-note" rows="18" placeholder="Write…">' + esc(el.data.text) + '</textarea>' +
+      '<p class="muted">Saved automatically.</p>';
+    $('#ed-note', main).addEventListener('input', function (e) {
+      el.data.text = e.target.value; touchEl(el);
+    });
+  };
+  EDITORS.link = function (main, el) {
+    main.innerHTML = editorHead(el) +
+      '<label>URL</label><input type="url" id="ed-lurl" value="' + esc(el.data.url) + '" style="width:100%">' +
+      '<label>Note</label><textarea id="ed-lnote" rows="4">' + esc(el.data.note) + '</textarea>' +
+      '<div class="row" style="margin-top:0.5rem"><button class="primary" id="ed-lopen">Open link</button></div>';
+    $('#ed-lurl', main).addEventListener('change', function (e) { el.data.url = e.target.value.trim(); touchEl(el); });
+    $('#ed-lnote', main).addEventListener('input', function (e) { el.data.note = e.target.value; touchEl(el); });
+    $('#ed-lopen', main).addEventListener('click', function () { openExternal(el.data.url); });
+  };
+  EDITORS.reference = function (main, el) {
+    main.innerHTML = editorHead(el) +
+      '<label>Source URL (optional)</label><input type="url" id="ed-rurl" value="' + esc(el.data.url) + '" style="width:100%">' +
+      '<label>Notes</label><textarea id="ed-rtext" rows="14">' + esc(el.data.text) + '</textarea>' +
+      '<div class="row" style="margin-top:0.5rem"><button id="ed-ropen">Open source</button></div>';
+    $('#ed-rurl', main).addEventListener('change', function (e) { el.data.url = e.target.value.trim(); touchEl(el); });
+    $('#ed-rtext', main).addEventListener('input', function (e) { el.data.text = e.target.value; touchEl(el); });
+    $('#ed-ropen', main).addEventListener('click', function () { openExternal(el.data.url); });
+  };
+  var CODE_LANGS = ['javascript', 'python', 'c', 'cpp', 'arduino', 'html', 'css', 'json', 'plain'];
+  var KW = {
+    javascript: 'const let var function return if else for while class new await async import export from default break continue switch case typeof',
+    python: 'def return if elif else for while class import from as with try except finally lambda None True False print pass break continue in is not and or',
+    c: 'int void char float double if else for while return struct sizeof static const unsigned long switch case break continue include',
+    cpp: 'int void char float double if else for while return class namespace template static const unsigned long switch case break continue include new delete public private',
+    arduino: 'void setup loop int pinMode digitalWrite analogWrite delay if else for while return const HIGH LOW OUTPUT INPUT',
+    html: '', css: '', json: '', plain: ''
+  };
+  function highlightCode(code, lang) {
+    var kw = {};
+    (KW[lang] || '').split(' ').forEach(function (w) { if (w) kw[w] = 1; });
+    var re = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+    if (lang === 'python') re = /(#[^\n]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+    var out = '', last = 0, m;
+    while ((m = re.exec(code))) {
+      out += esc(code.slice(last, m.index));
+      if (m[1]) out += '<span class="tok-com">' + esc(m[1]) + '</span>';
+      else if (m[2]) out += '<span class="tok-str">' + esc(m[2]) + '</span>';
+      else if (m[3]) out += '<span class="tok-num">' + esc(m[3]) + '</span>';
+      else if (m[4]) out += kw[m[4]] ? '<span class="tok-kw">' + esc(m[4]) + '</span>' : esc(m[4]);
+      last = m.index + m[0].length;
+    }
+    out += esc(code.slice(last));
+    return out;
+  }
+  EDITORS.code = function (main, el) {
+    var mode = 'edit';
+    function draw() {
+      main.innerHTML = editorHead(el) +
+        '<div class="toolbar"><label style="margin:0">Language</label>' +
+        '<select id="ed-lang">' + CODE_LANGS.map(function (l) {
+          return '<option' + (l === el.data.language ? ' selected' : '') + '>' + l + '</option>';
+        }).join('') + '</select>' +
+        '<button class="small" id="ed-mode">' + (mode === 'edit' ? 'View highlighted' : 'Edit') + '</button></div>' +
+        (mode === 'edit'
+          ? '<textarea id="ed-code" rows="18" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace">' + esc(el.data.code) + '</textarea>'
+          : '<pre class="codeview">' + highlightCode(el.data.code || '', el.data.language) + '</pre>');
+      $('#ed-lang', main).addEventListener('change', function (e) { el.data.language = e.target.value; touchEl(el); draw(); });
+      $('#ed-mode', main).addEventListener('click', function () { mode = mode === 'edit' ? 'view' : 'edit'; draw(); });
+      var ta = $('#ed-code', main);
+      if (ta) ta.addEventListener('input', function (e) { el.data.code = e.target.value; touchEl(el); });
+    }
+    draw();
+  };
+  EDITORS.checklist = function (main, el) {
+    function draw() {
+      main.innerHTML = editorHead(el) + '<div id="cl-items"></div>' +
+        '<div class="row"><input type="text" id="cl-new" class="grow" placeholder="New checklist item…">' +
+        '<button class="small primary" id="cl-add">Add</button></div>';
+      var box = $('#cl-items', main);
+      (el.data.items || []).forEach(function (item, i) {
+        var row = document.createElement('div');
+        row.className = 'card';
+        row.innerHTML = '<div class="row"><input type="checkbox" ' + (item.done ? 'checked' : '') + '>' +
+          '<input type="text" class="grow" value="' + esc(item.text) + '"' +
+          (item.done ? ' style="text-decoration:line-through"' : '') + '>' +
+          '<button class="small danger">Delete</button></div><div class="cl-refs" style="margin-top:0.35rem"></div>';
+        var refs = refChips(el, item, function () { touchEl(el); draw(); });
+        $('.cl-refs', row).appendChild(refs);
+        $('input[type="checkbox"]', row).addEventListener('change', function (e) {
+          item.done = e.target.checked; touchEl(el); draw();
+        });
+        $('input[type="text"]', row).addEventListener('change', function (e) {
+          item.text = e.target.value; touchEl(el);
+        });
+        $('button.danger', row).addEventListener('click', function () {
+          el.data.items.splice(i, 1); touchEl(el); draw();
+        });
+        box.appendChild(row);
+      });
+      var add = function () {
+        var v = $('#cl-new', main).value.trim(); if (!v) return;
+        el.data.items.push({ text: v, done: false, refs: [] });
+        touchEl(el); draw();
+      };
+      $('#cl-add', main).addEventListener('click', add);
+      $('#cl-new', main).addEventListener('keydown', function (e) { if (e.key === 'Enter') add(); });
+    }
+    draw();
+  };
+  EDITORS.timeline = function (main, el) {
+    function draw() {
+      main.innerHTML = editorHead(el) + '<div id="tl-items"></div>' +
+        '<div class="card"><strong>New entry</strong>' +
+        '<div class="row"><input type="date" id="tl-date"><input type="time" id="tl-time">' +
+        '<input type="text" id="tl-text" class="grow" placeholder="What happened…">' +
+        '<button class="small primary" id="tl-add">Add</button></div>' +
+        '<p class="muted">Time is the hour of the day (optional) — it orders entries within a day. There are no duration totals.</p></div>';
+      var box = $('#tl-items', main);
+      var entries = (el.data.entries || []).slice().sort(function (a, b) {
+        return (a.date + 'T' + (a.time || '00:00')).localeCompare(b.date + 'T' + (b.time || '00:00'));
+      });
+      entries.forEach(function (entry) {
+        var i = el.data.entries.indexOf(entry);
+        var row = document.createElement('div');
+        row.className = 'card';
+        row.innerHTML = '<div class="row"><input type="date" value="' + esc(entry.date) + '">' +
+          '<input type="time" value="' + esc(entry.time || '') + '">' +
+          '<span class="muted">' + esc(fmtTimeOfDay(entry.time)) + '</span>' +
+          '<input type="text" class="grow" value="' + esc(entry.text) + '">' +
+          '<button class="small danger">Delete</button></div>' +
+          '<div class="row" style="margin-top:0.35rem"><button class="small tl-attach">Attach Idea</button><span class="tl-refs"></span></div>';
+        var refs = refChips(el, entry, function () { touchEl(el); draw(); });
+        // refChips includes its own "+ Reference" — hide it; the labelled button opens the picker.
+        var addBtn = refs.lastChild; if (addBtn) addBtn.style.display = 'none';
+        $('.tl-refs', row).appendChild(refs);
+        $('.tl-attach', row).addEventListener('click', function () {
+          refPicker(function (t) {
+            entry.refs = entry.refs || [];
+            if (entry.refs.indexOf(t.id) < 0) entry.refs.push(t.id);
+            touchEl(el); draw();
+          });
+        });
+        var inputs = $$('input', row);
+        inputs[0].addEventListener('change', function (e) { entry.date = e.target.value; touchEl(el); draw(); });
+        inputs[1].addEventListener('change', function (e) { entry.time = e.target.value; touchEl(el); draw(); });
+        inputs[2].addEventListener('change', function (e) { entry.text = e.target.value; touchEl(el); });
+        $('button.danger', row).addEventListener('click', function () {
+          el.data.entries.splice(i, 1); touchEl(el); draw();
+        });
+        box.appendChild(row);
+      });
+      $('#tl-add', main).addEventListener('click', function () {
+        var text = $('#tl-text', main).value.trim(); if (!text) return;
+        el.data.entries.push({
+          date: $('#tl-date', main).value || new Date().toISOString().slice(0, 10),
+          time: $('#tl-time', main).value || '', text: text, refs: []
+        });
+        touchEl(el); draw();
+      });
+    }
+    draw();
+  };
+
+  /* ---------------- editors: BoM / Measurement / Asset / 3D ---------------- */
+  var BOM_STATUSES = ['To buy', 'Ordered', 'Have', 'N/A', 'Optional'];
+  EDITORS.bom = function (main, el) {
+    function draw() {
+      var ctx = computeMeasurements();
+      var total = 0, warn = [];
+      var rowsHtml = (el.data.rows || []).map(function (r, i) {
+        var q = qtyValue(r.qty);
+        var counted = el.data.countInTotal[r.status] !== false;
+        var line = (q.value != null && r.price != null) ? q.value * Number(r.price) : null;
+        if (counted && line != null) total += line;
+        if (q.error) warn.push(i);
+        return '<tr>' +
+          '<td><input type="text" data-f="item" data-i="' + i + '" value="' + esc(r.item) + '"></td>' +
+          '<td><input type="text" data-f="qty" data-i="' + i + '" value="' + esc(r.qty) + '" placeholder="1 or =inserts*2">' +
+          (q.error ? '<div class="warn-text">⚠ ' + esc(q.error) + '</div>'
+                   : '<div class="muted">= ' + MPFormula.fmt(q.value) + '</div>') + '</td>' +
+          '<td><input type="number" step="0.01" data-f="price" data-i="' + i + '" value="' + esc(r.price) + '"></td>' +
+          '<td><select data-f="status" data-i="' + i + '">' + BOM_STATUSES.map(function (s) {
+            return '<option' + (s === r.status ? ' selected' : '') + '>' + s + '</option>';
+          }).join('') + '</select></td>' +
+          '<td>' + (line != null ? '$' + line.toFixed(2) : '—') + '</td>' +
+          '<td><div class="row"><input type="text" data-f="link" data-i="' + i + '" value="' + esc(r.link || '') + '" placeholder="https://…">' +
+          '<button class="small" data-go="' + i + '">Go</button></div>' +
+          '<input type="text" data-f="note" data-i="' + i + '" value="' + esc(r.note || '') + '" placeholder="Note" style="margin-top:0.2rem"></td>' +
+          '<td><button class="small danger" data-del="' + i + '">×</button></td></tr>';
+      }).join('');
+      main.innerHTML = editorHead(el) +
+        '<div class="toolbar"><span>Count in Total:</span>' + BOM_STATUSES.map(function (s) {
+          var on = el.data.countInTotal[s] !== false;
+          return '<button class="small' + (on ? ' toggle-on' : '') + '" data-cit="' + s + '">' +
+            (on ? '☑ ' : '☐ ') + esc(s) + '</button>';
+        }).join('') + '</div>' +
+        '<div class="table-wrap"><table class="grid"><thead><tr><th>Item</th><th>Qty</th><th>Unit $</th>' +
+        '<th>Status</th><th>Line</th><th>Link / Note</th><th></th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
+        '<div class="row spread" style="margin-top:0.5rem"><button class="small primary" id="bom-add">+ Add row</button>' +
+        '<strong>Total (counted statuses): $' + total.toFixed(2) + '</strong></div>' +
+        '<p class="muted">Qty is a number, or a formula starting with = that can reference measurements by name, e.g. =inserts*2. Totals update live.</p>';
+      $$('[data-cit]', main).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var s = b.getAttribute('data-cit');
+          el.data.countInTotal[s] = !(el.data.countInTotal[s] !== false);
+          touchEl(el); draw();
+        });
+      });
+      $$('[data-f]', main).forEach(function (inp) {
+        inp.addEventListener('change', function () {
+          var r = el.data.rows[parseInt(inp.getAttribute('data-i'), 10)];
+          var f = inp.getAttribute('data-f');
+          r[f] = f === 'price' ? (inp.value === '' ? '' : parseFloat(inp.value)) : inp.value;
+          touchEl(el); draw();
+        });
+      });
+      $$('[data-go]', main).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var r = el.data.rows[parseInt(b.getAttribute('data-go'), 10)];
+          if (r.link) openExternal(r.link); else toast('No link on this row.');
+        });
+      });
+      $$('[data-del]', main).forEach(function (b) {
+        b.addEventListener('click', function () {
+          el.data.rows.splice(parseInt(b.getAttribute('data-del'), 10), 1);
+          touchEl(el); draw();
+        });
+      });
+      $('#bom-add', main).addEventListener('click', function () {
+        el.data.rows.push({ item: '', qty: '1', price: '', status: 'To buy', link: '', note: '' });
+        touchEl(el); draw();
+      });
+    }
+    draw();
+  };
+
+  EDITORS.measurement = function (main, el) {
+    function draw() {
+      var ctx = computeMeasurements();
+      var results = ctx.tables[el.id] || {};
+      var rowsHtml = (el.data.rows || []).map(function (r, i) {
+        var res = results[MPFormula.normKey(r.name)] || {};
+        var used = usedBy(el, r.name);
+        return '<tr>' +
+          '<td><input type="text" data-f="name" data-i="' + i + '" value="' + esc(r.name) + '" placeholder="name_here"></td>' +
+          '<td><input type="text" data-f="value" data-i="' + i + '" value="' + esc(r.value) + '" placeholder="2 or gap*2"></td>' +
+          '<td>' + (res.error ? '<span class="warn-text">⚠ ' + esc(res.error) + '</span>'
+                              : '<strong>' + MPFormula.fmt(res.value) + '</strong>') + '</td>' +
+          '<td><input type="text" data-f="unit" data-i="' + i + '" value="' + esc(r.unit || '') + '"></td>' +
+          '<td><input type="text" data-f="note" data-i="' + i + '" value="' + esc(r.note || '') + '"></td>' +
+          '<td class="muted">' + (used.length ? esc(used.join('; ')) : '—') + '</td>' +
+          '<td><button class="small" data-dup="' + i + '">Duplicate</button> ' +
+          '<button class="small danger" data-del="' + i + '">×</button></td></tr>';
+      }).join('');
+      main.innerHTML = editorHead(el) +
+        '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>Value / Formula</th>' +
+        '<th>= Computed</th><th>Unit</th><th>Note</th><th>Used by</th><th></th></tr></thead><tbody>' +
+        rowsHtml + '</tbody></table></div>' +
+        '<button class="small primary" id="ms-add">+ Add measurement</button>' +
+        '<p class="muted">Names: letters, numbers, underscore; no spaces; must not start with a digit. ' +
+        'Formulas reference rows here by name, or rows in other tables as TableTitle.row_name. ' +
+        'Renaming a row updates references inside this table; anything that breaks shows ⚠ instead of failing silently.</p>';
+      $$('[data-f]', main).forEach(function (inp) {
+        inp.addEventListener('change', function () {
+          var i = parseInt(inp.getAttribute('data-i'), 10);
+          var r = el.data.rows[i], f = inp.getAttribute('data-f');
+          if (f === 'name') {
+            var nv = inp.value.trim();
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(nv)) {
+              toast('Invalid name: letters, numbers, underscore; no spaces; must not start with a digit.');
+              draw(); return;
+            }
+            var old = r.name;
+            if (nv !== old) {
+              (el.data.rows || []).forEach(function (other) {
+                if (other !== r && typeof other.value === 'string') {
+                  other.value = other.value.replace(new RegExp('\\b' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g'), nv);
+                }
+              });
+              r.name = nv;
+            }
+          } else r[f] = inp.value;
+          touchEl(el); draw();
+        });
+      });
+      $$('[data-dup]', main).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var i = parseInt(b.getAttribute('data-dup'), 10);
+          var c = MPStore.deepCopy(el.data.rows[i]);
+          c.name = c.name + '_copy';
+          el.data.rows.splice(i + 1, 0, c);
+          touchEl(el); draw();
+        });
+      });
+      $$('[data-del]', main).forEach(function (b) {
+        b.addEventListener('click', function () {
+          el.data.rows.splice(parseInt(b.getAttribute('data-del'), 10), 1);
+          touchEl(el); draw();
+        });
+      });
+      $('#ms-add', main).addEventListener('click', function () {
+        el.data.rows.push({ name: 'new_value', value: '0', unit: '', note: '' });
+        touchEl(el); draw();
+      });
+    }
+    draw();
+  };
+
+  function fileToDataUrl(file) {
+    return new Promise(function (res, rej) {
+      var r = new FileReader();
+      r.onload = function () { res(r.result); };
+      r.onerror = rej;
+      r.readAsDataURL(file);
+    });
+  }
+  function attachFile(el, file) {
+    if (uploadBlocked()) { toast('File upload is disabled in Privacy settings.'); return Promise.resolve(false); }
+    el.data.fileName = file.name;
+    el.data.fileType = file.type || '';
+    el.data.fileSize = file.size;
+    el.data.assetFile = el.id + '-' + file.name.replace(/[^\w.\-]+/g, '_');
+    if (S.mode === 'folder') {
+      return MPStore.saveAsset(el, file).then(function () {
+        el.data.dataUrl = null; touchEl(el); return true;
+      });
+    }
+    if (file.size > 3.5 * 1024 * 1024) {
+      toast('That file is ' + fmtBytes(file.size) + ' — too large for browser storage. Connect a folder to store big files.');
+      return Promise.resolve(false);
+    }
+    return fileToDataUrl(file).then(function (url) {
+      el.data.dataUrl = url; touchEl(el); return true;
+    });
+  }
+  function downloadElementFile(el) {
+    MPStore.readAsset(el).then(function (blob) {
+      if (!blob) { toast('No file stored for this element.'); return; }
+      downloadBlob(blob, el.data.fileName || 'file');
+    });
+  }
+  EDITORS.asset = function (main, el) {
+    function draw() {
+      var blocked = uploadBlocked();
+      main.innerHTML = editorHead(el) +
+        (blocked ? '<div class="card warn-text">File upload is disabled in Privacy settings.</div>' : '') +
+        '<div class="card" id="as-drop" style="text-align:center;padding:1.2rem">' +
+        (el.data.fileName
+          ? '<strong>' + esc(el.data.fileName) + '</strong><br><span class="muted">' +
+            esc(el.data.fileType || 'file') + ' · ' + fmtBytes(el.data.fileSize) + '</span>'
+          : '<span class="muted">No file yet. Pick one, or drag and drop it here.</span>') +
+        '<div class="row" style="justify-content:center;margin-top:0.6rem">' +
+        '<button class="small primary" id="as-pick"' + (blocked ? ' disabled' : '') + '>Choose file…</button>' +
+        (el.data.fileName ? '<button class="small" id="as-dl">Download</button>' : '') +
+        '<input type="file" id="as-file" class="hidden"></div></div>';
+      $('#as-pick', main).addEventListener('click', function () { $('#as-file', main).click(); });
+      $('#as-file', main).addEventListener('change', function (e) {
+        if (e.target.files[0]) attachFile(el, e.target.files[0]).then(function (ok) { if (ok) draw(); });
+      });
+      var dl = $('#as-dl', main);
+      if (dl) dl.addEventListener('click', function () { downloadElementFile(el); });
+      var drop = $('#as-drop', main);
+      drop.addEventListener('dragover', function (e) { e.preventDefault(); });
+      drop.addEventListener('drop', function (e) {
+        e.preventDefault();
+        if (e.dataTransfer.files[0]) attachFile(el, e.dataTransfer.files[0]).then(function (ok) { if (ok) draw(); });
+      });
+    }
+    draw();
+  };
+  EDITORS.model3d = function (main, el) {
+    var viewer = null;
+    function cleanup() { if (viewer && viewer.dispose) viewer.dispose(); viewer = null; }
+    ui.editorCleanup = cleanup;
+    function draw() {
+      cleanup();
+      main.innerHTML = editorHead(el) +
+        (uploadBlocked() ? '<div class="card warn-text">File upload is disabled in Privacy settings.</div>' : '') +
+        '<div class="toolbar"><button class="small primary" id="m3-pick"' + (uploadBlocked() ? ' disabled' : '') + '>Import model (STL / OBJ / 3MF / STEP)…</button>' +
+        '<input type="file" id="m3-file" accept=".stl,.obj,.3mf,.step,.stp" class="hidden">' +
+        (el.data.fileName ? '<span class="muted">' + esc(el.data.fileName) + ' · ' + fmtBytes(el.data.fileSize) + '</span>' : '') +
+        (el.data.fileName ? '<button class="small" id="m3-snap">Snapshot to clipboard</button>' +
+          '<button class="small" id="m3-slicer">Download for slicer</button>' : '') + '</div>' +
+        '<div id="m3-view"></div>' +
+        '<p class="muted">Download for slicer saves the model file — open it in Bambu Studio, OrcaSlicer, PrusaSlicer or Cura. STEP files are stored but cannot be previewed.</p>';
+      $('#m3-pick', main).addEventListener('click', function () { $('#m3-file', main).click(); });
+      $('#m3-file', main).addEventListener('change', function (e) {
+        if (e.target.files[0]) attachFile(el, e.target.files[0]).then(function (ok) { if (ok) draw(); });
+      });
+      var box = $('#m3-view', main);
+      box.addEventListener('dragover', function (e) { e.preventDefault(); });
+      box.addEventListener('drop', function (e) {
+        e.preventDefault();
+        if (e.dataTransfer.files[0]) attachFile(el, e.dataTransfer.files[0]).then(function (ok) { if (ok) draw(); });
+      });
+      if (!el.data.fileName) {
+        box.innerHTML = '<div class="card muted" style="text-align:center;padding:1.4rem">No model yet. Import one, or drop it here.</div>';
+        return;
+      }
+      var ext = (el.data.fileName.split('.').pop() || '').toLowerCase();
+      if (ext === 'step' || ext === 'stp') {
+        box.innerHTML = '<div class="card">Preview is not available for STEP files. The file is stored — use Download for slicer, or export an STL from your CAD tool for a preview.</div>';
+      } else {
+        box.innerHTML = '<div class="viewer3d" id="m3-canvas"></div>';
+        MPStore.readAsset(el).then(function (blob) {
+          if (!blob) { box.innerHTML = '<div class="card warn-text">The model file could not be loaded from storage.</div>'; return; }
+          return MPViewer3D.mount($('#m3-canvas', main), blob, el.data.fileName).then(function (v) {
+            viewer = v;
+            if (v.step) box.innerHTML = '<div class="card">Preview is not available for STEP files.</div>';
+          });
+        }).catch(function (err) {
+          box.innerHTML = '<div class="card warn-text">Viewer error: ' + esc(err.message) + '</div>';
+        });
+      }
+      var snap = $('#m3-snap', main);
+      if (snap) snap.addEventListener('click', function () {
+        if (!viewer || !viewer.snapshot) { toast('Nothing to snapshot yet.'); return; }
+        viewer.snapshot(function (blob) {
+          if (!blob) { toast('Snapshot failed in this browser.'); return; }
+          if (navigator.clipboard && window.ClipboardItem) {
+            var item = {}; item[blob.type] = blob;
+            navigator.clipboard.write([new ClipboardItem(item)])
+              .then(function () { toast('Snapshot copied — paste it anywhere.'); })
+              .catch(function () { downloadBlob(blob, 'snapshot.png'); toast('Clipboard blocked here; snapshot downloaded instead.'); });
+          } else {
+            downloadBlob(blob, 'snapshot.png');
+            toast('Clipboard images are not supported here; snapshot downloaded instead.');
+          }
+        });
+      });
+      var sl = $('#m3-slicer', main);
+      if (sl) sl.addEventListener('click', function () { downloadElementFile(el); });
+    }
+    draw();
+  };
+
+  /* ---------------- editor: Sketch ---------------- */
+  EDITORS.sketch = function (main, el) {
+    var W = 960, H = 660;
+    var data = el.data;
+    var tool = 'pen', thickness = 2, color = '#2b2f36';
+    var shapeKind = 'rectangle', equalLock = false, sizeMode = 'edge', sizeVal = '';
+    var view = { z: 1, ox: 0, oy: 0 };
+    var selected = null; // {layerId, index}
+    var undoStack = [], redoStack = [];
+    var drawing = null, dragStart = null, moveOff = null, panning = null;
+
+    main.innerHTML = editorHead(el) +
+      '<div class="sketch-wrap">' +
+      '<div class="toolbar" id="sk-tools">' +
+      ['select', 'pen', 'highlight', 'eraser', 'shape', 'dim', 'label'].map(function (t) {
+        return '<button class="small" data-tool="' + t + '">' + t[0].toUpperCase() + t.slice(1) + '</button>';
+      }).join('') +
+      '<span class="sep"></span><label style="margin:0">Thickness</label>' +
+      '<input type="number" id="sk-thick" class="narrow" min="1" max="20" step="0.5" value="2">' +
+      '<select id="sk-color"><option value="#2b2f36">Black</option><option value="#2456c8">Blue</option>' +
+      '<option value="#c22f1d">Red</option><option value="#1e7a1e">Green</option><option value="#8a6100">Brown</option></select>' +
+      '<span class="sep"></span><button class="small" id="sk-undo">Undo</button><button class="small" id="sk-redo">Redo</button>' +
+      '<button class="small" id="sk-zin">Zoom +</button><button class="small" id="sk-zout">Zoom −</button><button class="small" id="sk-zfit">Fit</button>' +
+      '</div>' +
+      '<div class="toolbar" id="sk-opts"></div>' +
+      '<div class="sketch-canvas-box"><canvas class="sketch" id="sk-canvas" width="960" height="660"></canvas></div>' +
+      '<div class="row"><div class="grow"><strong>Layers</strong><div id="sk-layers"></div></div></div>' +
+      '<div class="toolbar"><label style="margin:0">Template</label><select id="sk-template">' +
+      ['dots', 'grid', 'graph', 'blank'].map(function (t) {
+        return '<option' + (t === data.template ? ' selected' : '') + '>' + t + '</option>';
+      }).join('') + '</select>' +
+      '<label style="margin:0">Scale</label><select id="sk-scale">' +
+      '<option value="NTS"' + (data.scaleMode === 'NTS' ? ' selected' : '') + '>NOT TO SCALE</option>' +
+      '<option value="SCALE"' + (data.scaleMode === 'SCALE' ? ' selected' : '') + '>TO SCALE</option></select>' +
+      '<input type="text" id="sk-scaletxt" class="narrow" placeholder="1:1" value="' + esc(data.titleBlock.scale || '') + '">' +
+      '<button class="small" id="sk-export">Export preview</button>' +
+      '<button class="small" id="sk-copy">Copy image</button></div>' +
+      '<div id="sk-selbar"></div></div>';
+    var canvas = $('#sk-canvas', main), ctx = canvas.getContext('2d');
+
+    function activeLayer() {
+      return data.layers.filter(function (l) { return l.id === data.activeLayerId; })[0] || data.layers[0];
+    }
+    function pushUndo() {
+      undoStack.push(JSON.stringify(data.layers));
+      if (undoStack.length > 60) undoStack.shift();
+      redoStack = [];
+    }
+    function changed() { touchEl(el); draw(); }
+    function paperColor() {
+      return getComputedStyle(document.documentElement).getPropertyValue('--canvas-bg').trim() || '#f7f5ef';
+    }
+    function drawGrid(c, unit) {
+      if (data.template === 'blank') return;
+      c.save();
+      c.strokeStyle = 'rgba(90,110,140,0.35)'; c.fillStyle = 'rgba(90,110,140,0.5)';
+      c.lineWidth = 1 / unit;
+      var step = 24;
+      if (data.template === 'dots') {
+        for (var x = step; x < W; x += step) for (var y = step; y < H; y += step) {
+          c.beginPath(); c.arc(x, y, 1.6 / unit, 0, 7); c.fill();
+        }
+      } else {
+        for (var gx = step; gx < W; gx += step) {
+          c.beginPath(); c.moveTo(gx, 0); c.lineTo(gx, H);
+          c.strokeStyle = (data.template === 'graph' && gx % 120 === 0) ? 'rgba(90,110,140,0.7)' : 'rgba(90,110,140,0.3)';
+          c.stroke();
+        }
+        for (var gy = step; gy < H; gy += step) {
+          c.beginPath(); c.moveTo(0, gy); c.lineTo(W, gy);
+          c.strokeStyle = (data.template === 'graph' && gy % 120 === 0) ? 'rgba(90,110,140,0.7)' : 'rgba(90,110,140,0.3)';
+          c.stroke();
+        }
+      }
+      c.restore();
+    }
+    function dimText(it) {
+      if (it.ref) {
+        var r = resolveFormulaValue(it.ref);
+        if (r.error) return '⚠ ' + it.ref;
+        return MPFormula.fmt(r.value);
+      }
+      if (it.value) return it.value;
+      return MPFormula.fmt(it.w / (data.pxPerMm || 3));
+    }
+    function drawItem(c, it) {
+      c.save();
+      if (it.kind === 'stroke') {
+        c.strokeStyle = it.tool === 'highlight' ? 'rgba(232,200,50,0.55)' : it.color;
+        c.lineWidth = it.width * (it.tool === 'highlight' ? 3 : 1);
+        c.lineJoin = 'round'; c.lineCap = 'round';
+        c.beginPath();
+        it.points.forEach(function (pt, i) { if (i === 0) c.moveTo(pt[0], pt[1]); else c.lineTo(pt[0], pt[1]); });
+        c.stroke();
+      } else if (it.kind === 'shape') {
+        c.strokeStyle = it.color; c.lineWidth = it.width || 2;
+        c.beginPath();
+        var x = it.x, y = it.y, w = it.w, h = it.h;
+        if (it.shape === 'rectangle') c.rect(x, y, w, h);
+        else if (it.shape === 'circle') c.ellipse(x + w / 2, y + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, 7);
+        else if (it.shape === 'line') { c.moveTo(x, y); c.lineTo(x + w, y + h); }
+        else {
+          var n = it.shape === 'hexagon' ? 6 : 3;
+          var cx = x + w / 2, cy = y + h / 2, rx = Math.abs(w / 2), ry = Math.abs(h / 2);
+          for (var i = 0; i < n; i++) {
+            var a = (Math.PI * 2 * i / n) - Math.PI / 2;
+            var px = cx + rx * Math.cos(a), py = cy + ry * Math.sin(a);
+            if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
+          }
+          c.closePath();
+        }
+        c.stroke();
+      } else if (it.kind === 'dim') {
+        var midY = it.y + it.h / 2;
+        c.strokeStyle = '#2b2f36'; c.fillStyle = '#2b2f36'; c.lineWidth = 1.4;
+        c.beginPath();
+        c.moveTo(it.x, it.y); c.lineTo(it.x, it.y + it.h);
+        c.moveTo(it.x + it.w, it.y); c.lineTo(it.x + it.w, it.y + it.h);
+        c.moveTo(it.x, midY); c.lineTo(it.x + it.w, midY);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(it.x, midY); c.lineTo(it.x + 9, midY - 3.5); c.lineTo(it.x + 9, midY + 3.5); c.closePath();
+        c.moveTo(it.x + it.w, midY); c.lineTo(it.x + it.w - 9, midY - 3.5); c.lineTo(it.x + it.w - 9, midY + 3.5); c.closePath();
+        c.fill();
+        c.font = '600 14px system-ui'; c.textAlign = 'center';
+        c.fillText(dimText(it), it.x + it.w / 2, it.y - 5);
+      } else if (it.kind === 'label') {
+        c.fillStyle = '#2b2f36'; c.font = '700 15px system-ui'; c.textAlign = 'left';
+        c.fillText(it.text, it.x, it.y);
+      }
+      c.restore();
+    }
+    function draw() {
+      var dpr = window.devicePixelRatio || 1;
+      var cssW = canvas.clientWidth || 960;
+      var cssH = cssW * H / W;
+      canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
+      canvas.style.height = cssH + 'px';
+      var unit = canvas.width / W;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = paperColor(); ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(unit * view.z, 0, 0, unit * view.z, unit * view.ox, unit * view.oy);
+      drawGrid(ctx, unit * view.z);
+      data.layers.forEach(function (lay) {
+        if (!lay.visible) return;
+        (lay.items || []).forEach(function (it) { drawItem(ctx, it); });
+      });
+      if (selected) {
+        var it2 = itemAt(selected.layerId, selected.index);
+        if (it2) {
+          var b = itemBBox(it2);
+          ctx.save(); ctx.strokeStyle = '#2456c8'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5 / (unit * view.z) * unit;
+          ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8); ctx.restore();
+        }
+      }
+      drawTitleBlock(ctx);
+      drawOpts(); drawLayers(); drawSelBar();
+    }
+    function drawTitleBlock(c) {
+      var bx = W - 316, by = H - 76;
+      c.save();
+      c.strokeStyle = '#2b2f36'; c.fillStyle = '#2b2f36'; c.lineWidth = 1.4;
+      c.strokeRect(bx, by, 308, 68);
+      c.beginPath(); c.moveTo(bx, by + 34); c.lineTo(bx + 308, by + 34); c.stroke();
+      c.font = '700 13px system-ui'; c.textAlign = 'left';
+      var home = el.home === 'idea' ? 'Idea' : ((ws().projects[el.home] || {}).name || 'Project');
+      c.fillText(home + ' — ' + (data.titleBlock.sheet || el.title), bx + 8, by + 21);
+      c.font = '12px system-ui';
+      var scaleTxt = data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1');
+      c.fillText('Scale: ' + scaleTxt + '   Rev: ' + (data.titleBlock.rev || el.version) +
+        '   ' + new Date().toLocaleDateString(), bx + 8, by + 55);
+      if (data.scaleMode === 'NTS') {
+        c.font = '800 17px system-ui';
+        c.strokeRect(8, 8, 168, 30);
+        c.fillText('NOT TO SCALE', 18, 30);
+      }
+      c.restore();
+    }
+    function itemAt(layerId, index) {
+      var lay = data.layers.filter(function (l) { return l.id === layerId; })[0];
+      return lay ? lay.items[index] : null;
+    }
+    function itemBBox(it) {
+      if (it.kind === 'stroke') {
+        var xs = it.points.map(function (p) { return p[0]; }), ys = it.points.map(function (p) { return p[1]; });
+        return { x: Math.min.apply(null, xs), y: Math.min.apply(null, ys),
+          w: Math.max.apply(null, xs) - Math.min.apply(null, xs) || 4, h: Math.max.apply(null, ys) - Math.min.apply(null, ys) || 4 };
+      }
+      if (it.kind === 'label') return { x: it.x, y: it.y - 14, w: 90, h: 18 };
+      return { x: it.x, y: it.y, w: Math.abs(it.w), h: Math.abs(it.h) };
+    }
+    function drawOpts() {
+      var box = $('#sk-opts', main);
+      $$('#sk-tools [data-tool]', main).forEach(function (b) {
+        b.classList.toggle('toggle-on', b.getAttribute('data-tool') === tool);
+      });
+      if (tool === 'shape') {
+        box.innerHTML = '<label style="margin:0">Stencil</label><select id="so-shape">' +
+          ['circle', 'rectangle', 'hexagon', 'triangle', 'line'].map(function (s) {
+            return '<option' + (s === shapeKind ? ' selected' : '') + '>' + s + '</option>';
+          }).join('') + '</select>' +
+          '<label style="margin:0"><input type="checkbox" id="so-eq" ' + (equalLock ? 'checked' : '') + '> Equal / uniform</label>' +
+          '<label style="margin:0">Size by</label><select id="so-mode">' +
+          [['edge', 'Edge'], ['radius-side', 'Radius to side'], ['radius-point', 'Radius to point']].map(function (o) {
+            return '<option value="' + o[0] + '"' + (o[0] === sizeMode ? ' selected' : '') + '>' + o[1] + '</option>';
+          }).join('') + '</select>' +
+          '<input type="number" id="so-size" class="narrow" placeholder="mm" value="' + esc(sizeVal) + '"><span class="muted">mm (optional — click to place at this size)</span>';
+        $('#so-shape', box).addEventListener('change', function (e) { shapeKind = e.target.value; });
+        $('#so-eq', box).addEventListener('change', function (e) { equalLock = e.target.checked; });
+        $('#so-mode', box).addEventListener('change', function (e) { sizeMode = e.target.value; });
+        $('#so-size', box).addEventListener('change', function (e) { sizeVal = e.target.value; });
+      } else if (tool === 'dim') {
+        box.innerHTML = '<span class="muted">Drag to place the dimension (shape keeps its proportions). Value is measured, or set it after placing — free-typed values are allowed — or give it a measurement name to drive it.</span>';
+      } else if (tool === 'label') {
+        box.innerHTML = '<label style="margin:0">Label</label><select id="so-label">' +
+          ['TOP', 'SIDE', 'FRONT', 'BACK', 'SECTION A–A', 'DETAIL'].map(function (s) { return '<option>' + s + '</option>'; }).join('') +
+          '</select><input type="text" id="so-label-custom" class="narrow" placeholder="or type your own"><span class="muted">Click the canvas to place.</span>';
+      } else box.innerHTML = '';
+    }
+    function drawLayers() {
+      var box = $('#sk-layers', main);
+      box.innerHTML = '';
+      data.layers.slice().reverse().forEach(function (lay) {
+        var row = document.createElement('div');
+        row.className = 'layer-row' + (lay.id === data.activeLayerId ? ' active' : '');
+        row.innerHTML = '<button class="small">' + (lay.visible ? '👁' : '—') + '</button>' +
+          '<button class="small">' + (lay.locked ? '🔒' : '🔓') + '</button>' +
+          '<span class="grow" style="cursor:pointer">' + esc(lay.name) + (lay.id === data.activeLayerId ? ' (active)' : '') + '</span>' +
+          '<button class="small" data-mv="-1">↑</button><button class="small" data-mv="1">↓</button>' +
+          '<button class="small danger">×</button>';
+        var btns = $$('button', row);
+        btns[0].addEventListener('click', function () { lay.visible = !lay.visible; changed(); });
+        btns[1].addEventListener('click', function () { lay.locked = !lay.locked; changed(); });
+        $('span', row).addEventListener('click', function () { data.activeLayerId = lay.id; draw(); });
+        btns[2].addEventListener('click', function () { moveLayer(lay, -1); });
+        btns[3].addEventListener('click', function () { moveLayer(lay, 1); });
+        btns[4].addEventListener('click', function () {
+          if (data.layers.length <= 1) { toast('A sketch keeps at least one layer.'); return; }
+          pushUndo();
+          data.layers = data.layers.filter(function (l) { return l.id !== lay.id; });
+          if (data.activeLayerId === lay.id) data.activeLayerId = data.layers[0].id;
+          changed();
+        });
+        box.appendChild(row);
+      });
+      var add = document.createElement('button');
+      add.className = 'small'; add.textContent = '+ Add layer';
+      add.addEventListener('click', function () {
+        pushUndo();
+        var lay = { id: MPStore.uid('lay'), name: 'Layer ' + (data.layers.length + 1), visible: true, locked: false, items: [] };
+        data.layers.push(lay); data.activeLayerId = lay.id; changed();
+      });
+      box.appendChild(add);
+    }
+    function moveLayer(lay, dir) {
+      var i = data.layers.indexOf(lay), j = i + dir;
+      if (j < 0 || j >= data.layers.length) return;
+      pushUndo();
+      data.layers.splice(i, 1); data.layers.splice(j, 0, lay); changed();
+    }
+    function drawSelBar() {
+      var bar = $('#sk-selbar', main);
+      if (!selected) { bar.innerHTML = ''; return; }
+      var it = itemAt(selected.layerId, selected.index);
+      if (!it) { bar.innerHTML = ''; return; }
+      if (it.kind === 'dim') {
+        bar.innerHTML = '<div class="toolbar"><span>Dimension:</span>' +
+          '<label style="margin:0">Value</label><input type="text" id="sb-val" class="narrow" value="' + esc(it.value || '') + '" placeholder="measured">' +
+          '<label style="margin:0">Measurement name</label><input type="text" id="sb-ref" class="narrow" value="' + esc(it.ref || '') + '" placeholder="e.g. base_width">' +
+          '<span class="muted">Shows: ' + esc(dimText(it)) + '</span>' +
+          '<button class="small danger" id="sb-del">Delete</button></div>';
+        $('#sb-val', bar).addEventListener('change', function (e) { it.value = e.target.value; changed(); });
+        $('#sb-ref', bar).addEventListener('change', function (e) { it.ref = e.target.value.trim(); changed(); });
+      } else if (it.kind === 'shape') {
+        var ppm = data.pxPerMm || 3;
+        bar.innerHTML = '<div class="toolbar"><span>Stencil size (mm):</span>' +
+          '<label style="margin:0">W</label><input type="number" id="sb-w" class="narrow" value="' + MPFormula.fmt(Math.abs(it.w) / ppm) + '">' +
+          '<label style="margin:0">H</label><input type="number" id="sb-h" class="narrow" value="' + MPFormula.fmt(Math.abs(it.h) / ppm) + '">' +
+          '<button class="small danger" id="sb-del">Delete</button></div>';
+        $('#sb-w', bar).addEventListener('change', function (e) {
+          var v = parseFloat(e.target.value); if (!isNaN(v)) it.w = v * ppm * Math.sign(it.w || 1); changed();
+        });
+        $('#sb-h', bar).addEventListener('change', function (e) {
+          var v = parseFloat(e.target.value); if (!isNaN(v)) it.h = v * ppm * Math.sign(it.h || 1); changed();
+        });
+      } else {
+        bar.innerHTML = '<div class="toolbar"><button class="small danger" id="sb-del">Delete selected</button></div>';
+      }
+      var del = $('#sb-del', bar);
+      if (del) del.addEventListener('click', function () {
+        var lay = data.layers.filter(function (l) { return l.id === selected.layerId; })[0];
+        pushUndo(); lay.items.splice(selected.index, 1); selected = null; changed();
+      });
+    }
+    function toWorld(e) {
+      var r = canvas.getBoundingClientRect();
+      var unit = r.width / W;
+      var sx = (e.clientX - r.left) / unit, sy = (e.clientY - r.top) / unit;
+      return { x: sx / view.z - view.ox, y: sy / view.z - view.oy };
+    }
+    function sizedShape(x, y, w, h) {
+      // Apply the prefilled size (mm) if one was entered.
+      if (sizeVal !== '' && !isNaN(parseFloat(sizeVal))) {
+        var mm = parseFloat(sizeVal) * (data.pxPerMm || 3);
+        var d;
+        if (sizeMode === 'edge') {
+          if (shapeKind === 'circle' || shapeKind === 'hexagon') d = mm * (shapeKind === 'hexagon' ? 2 : 1);
+          else d = mm;
+          w = d; h = shapeKind === 'line' ? 0 : d;
+          if (shapeKind === 'hexagon') { w = mm * 2; h = mm * 2; }
+          if (shapeKind === 'circle') { w = mm; h = mm; }
+        } else {
+          var R = mm;
+          if (sizeMode === 'radius-side' && shapeKind === 'hexagon') R = mm / Math.cos(Math.PI / 6);
+          if (sizeMode === 'radius-side' && shapeKind === 'triangle') R = mm * 2;
+          w = R * 2; h = R * 2;
+        }
+        return { x: x - w / 2, y: y - h / 2, w: w, h: h };
+      }
+      if (equalLock) { var m = Math.max(Math.abs(w), Math.abs(h)); w = m * Math.sign(w || 1); h = m * Math.sign(h || 1); }
+      return { x: x, y: y, w: w, h: h };
+    }
+    canvas.addEventListener('pointerdown', function (e) {
+      canvas.setPointerCapture(e.pointerId);
+      var p = toWorld(e);
+      var lay = activeLayer();
+      if (e.button === 1 || e.shiftKey) { panning = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy }; return; }
+      if (tool === 'pen' || tool === 'highlight') {
+        if (lay.locked) { toast('Layer is locked.'); return; }
+        pushUndo();
+        drawing = { kind: 'stroke', tool: tool === 'highlight' ? 'highlight' : 'pen', color: color, width: thickness, points: [[p.x, p.y]] };
+        lay.items.push(drawing);
+      } else if (tool === 'eraser') {
+        if (lay.locked) return;
+        pushUndo(); eraseAt(lay, p);
+      } else if (tool === 'shape') {
+        if (lay.locked) { toast('Layer is locked.'); return; }
+        dragStart = p;
+      } else if (tool === 'dim') {
+        if (lay.locked) { toast('Layer is locked.'); return; }
+        dragStart = p;
+      } else if (tool === 'label') {
+        if (lay.locked) { toast('Layer is locked.'); return; }
+        var sel = $('#so-label', main), custom = $('#so-label-custom', main);
+        var text = (custom && custom.value.trim()) || (sel ? sel.value : 'TOP');
+        pushUndo();
+        lay.items.push({ kind: 'label', x: p.x, y: p.y, text: text });
+        changed();
+      } else if (tool === 'select') {
+        var hit = null;
+        for (var li = data.layers.length - 1; li >= 0 && !hit; li--) {
+          var L = data.layers[li]; if (!L.visible) continue;
+          for (var ii = L.items.length - 1; ii >= 0; ii--) {
+            var b = itemBBox(L.items[ii]);
+            if (p.x >= b.x - 4 && p.x <= b.x + b.w + 4 && p.y >= b.y - 4 && p.y <= b.y + b.h + 4) {
+              hit = { layerId: L.id, index: ii, item: L.items[ii] }; break;
+            }
+          }
+        }
+        if (hit) {
+          selected = { layerId: hit.layerId, index: hit.index };
+          moveOff = { x: p.x, y: p.y, orig: MPStore.deepCopy(hit.item) };
+          pushUndo();
+        } else selected = null;
+        draw();
+      }
+    });
+    canvas.addEventListener('pointermove', function (e) {
+      var p = toWorld(e);
+      if (panning) {
+        var r = canvas.getBoundingClientRect(), unit = r.width / W;
+        view.ox = panning.ox + (e.clientX - panning.x) / unit / view.z;
+        view.oy = panning.oy + (e.clientY - panning.y) / unit / view.z;
+        draw(); return;
+      }
+      if (drawing) {
+        var last = drawing.points[drawing.points.length - 1];
+        var pr = (e.pressure && e.pressure > 0) ? e.pressure : 0.6;
+        if (Math.abs(p.x - last[0]) + Math.abs(p.y - last[1]) > 1.2) {
+          drawing.points.push([p.x, p.y]);
+          drawing.width = thickness * (0.5 + pr);
+          draw();
+        }
+      } else if (dragStart && (tool === 'shape' || tool === 'dim')) {
+        draw();
+        var c = ctx, unit = (canvas.width / W) * view.z;
+        c.save();
+        c.strokeStyle = '#2456c8'; c.setLineDash([5, 4]); c.lineWidth = 1.4;
+        if (tool === 'dim') c.strokeRect(dragStart.x, dragStart.y, p.x - dragStart.x, Math.max(20, Math.abs(p.x - dragStart.x) * 0.18));
+        else c.strokeRect(dragStart.x, dragStart.y, p.x - dragStart.x, p.y - dragStart.y);
+        c.restore();
+      } else if (moveOff && selected) {
+        var it = itemAt(selected.layerId, selected.index);
+        if (it) {
+          var dx = p.x - moveOff.x, dy = p.y - moveOff.y;
+          var o = moveOff.orig;
+          if (it.kind === 'stroke') {
+            it.points = o.points.map(function (pt) { return [pt[0] + dx, pt[1] + dy]; });
+          } else if (it.kind === 'label') { it.x = o.x + dx; it.y = o.y + dy; }
+          else { it.x = o.x + dx; it.y = o.y + dy; }
+          draw();
+        }
+      } else if (tool === 'eraser' && e.buttons) {
+        eraseAt(activeLayer(), p);
+      }
+    });
+    canvas.addEventListener('pointerup', function (e) {
+      var p = toWorld(e);
+      if (panning) { panning = null; return; }
+      if (drawing) { drawing = null; changed(); return; }
+      if (dragStart && tool === 'shape') {
+        var lay = activeLayer();
+        var r = sizedShape(dragStart.x, dragStart.y, p.x - dragStart.x, p.y - dragStart.y);
+        if (Math.abs(r.w) < 3 && sizeVal === '') { dragStart = null; return; }
+        pushUndo();
+        lay.items.push({ kind: 'shape', shape: shapeKind, x: r.x, y: r.y, w: r.w, h: r.h, color: color, width: thickness });
+        selected = { layerId: lay.id, index: lay.items.length - 1 };
+        dragStart = null; changed(); return;
+      }
+      if (dragStart && tool === 'dim') {
+        var lay2 = activeLayer();
+        var w = Math.abs(p.x - dragStart.x);
+        if (w < 12) { dragStart = null; draw(); return; }
+        pushUndo();
+        lay2.items.push({ kind: 'dim', x: Math.min(p.x, dragStart.x), y: dragStart.y, w: w, h: Math.max(22, w * 0.18), value: '', ref: '' });
+        selected = { layerId: lay2.id, index: lay2.items.length - 1 };
+        dragStart = null; changed(); return;
+      }
+      if (moveOff) { moveOff = null; touchEl(el); }
+    });
+    function eraseAt(lay, p) {
+      var before = lay.items.length;
+      lay.items = lay.items.filter(function (it) {
+        var b = itemBBox(it);
+        return !(p.x >= b.x - 3 && p.x <= b.x + b.w + 3 && p.y >= b.y - 3 && p.y <= b.y + b.h + 3);
+      });
+      if (lay.items.length !== before) draw();
+    }
+    $$('#sk-tools [data-tool]', main).forEach(function (b) {
+      b.addEventListener('click', function () { tool = b.getAttribute('data-tool'); draw(); });
+    });
+    $('#sk-thick', main).addEventListener('change', function (e) {
+      thickness = Math.max(0.5, parseFloat(e.target.value) || 2);
+    });
+    $('#sk-color', main).addEventListener('change', function (e) { color = e.target.value; });
+    $('#sk-undo', main).addEventListener('click', function () {
+      if (!undoStack.length) return;
+      redoStack.push(JSON.stringify(data.layers));
+      data.layers = JSON.parse(undoStack.pop());
+      selected = null; changed();
+    });
+    $('#sk-redo', main).addEventListener('click', function () {
+      if (!redoStack.length) return;
+      undoStack.push(JSON.stringify(data.layers));
+      data.layers = JSON.parse(redoStack.pop());
+      selected = null; changed();
+    });
+    $('#sk-zin', main).addEventListener('click', function () { view.z = Math.min(3, view.z * 1.2); draw(); });
+    $('#sk-zout', main).addEventListener('click', function () { view.z = Math.max(0.4, view.z / 1.2); draw(); });
+    $('#sk-zfit', main).addEventListener('click', function () { view = { z: 1, ox: 0, oy: 0 }; draw(); });
+    $('#sk-template', main).addEventListener('change', function (e) { data.template = e.target.value; changed(); });
+    $('#sk-scale', main).addEventListener('change', function (e) { data.scaleMode = e.target.value; changed(); });
+    $('#sk-scaletxt', main).addEventListener('change', function (e) {
+      data.titleBlock.scale = e.target.value; if (e.target.value) data.scaleMode = 'SCALE'; changed();
+    });
+    $('#sk-export', main).addEventListener('click', function () {
+      var off = document.createElement('canvas');
+      off.width = W * 2; off.height = H * 2;
+      var c2 = off.getContext('2d');
+      var keep = canvas;
+      c2.fillStyle = paperColor(); c2.fillRect(0, 0, off.width, off.height);
+      c2.setTransform(2, 0, 0, 2, 0, 0);
+      var savedCtx = ctx;
+      // render into offscreen by temporarily swapping context target
+      (function () {
+        var realCtx = ctx;
+        // drawGrid/drawItem take a context argument, so render manually:
+        drawGrid(c2, 2);
+        data.layers.forEach(function (lay) {
+          if (!lay.visible) return;
+          (lay.items || []).forEach(function (it) { drawItem(c2, it); });
+        });
+        var bx = W - 316, by = H - 76;
+        c2.save(); c2.strokeStyle = '#2b2f36'; c2.fillStyle = '#2b2f36'; c2.lineWidth = 1.4;
+        c2.strokeRect(bx, by, 308, 68);
+        c2.beginPath(); c2.moveTo(bx, by + 34); c2.lineTo(bx + 308, by + 34); c2.stroke();
+        c2.font = '700 13px system-ui';
+        var home = el.home === 'idea' ? 'Idea' : ((ws().projects[el.home] || {}).name || 'Project');
+        c2.fillText(home + ' — ' + (data.titleBlock.sheet || el.title), bx + 8, by + 21);
+        c2.font = '12px system-ui';
+        c2.fillText('Scale: ' + (data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1')) +
+          '   Rev: ' + (data.titleBlock.rev || el.version) + '   ' + new Date().toLocaleDateString(), bx + 8, by + 55);
+        if (data.scaleMode === 'NTS') { c2.font = '800 17px system-ui'; c2.strokeRect(8, 8, 168, 30); c2.fillText('NOT TO SCALE', 18, 30); }
+        c2.restore();
+      })();
+      var img = off.toDataURL('image/png');
+      var m = openModal('Export preview',
+        '<p class="muted">Preview at the declared scale (' +
+        (data.scaleMode === 'NTS' ? 'NOT TO SCALE' : esc(data.titleBlock.scale || '1:1')) +
+        ') with the title block. Browsers cannot guarantee true scale on paper — check the printed sheet against a ruler.</p>' +
+        '<div id="print-area"><img src="' + img + '" style="width:100%;border:1px solid var(--line)"></div>',
+        [{ label: 'Close' }, { label: 'Print / Save as PDF', cls: 'primary', onClick: function () { window.print(); return false; } }]);
+    });
+    $('#sk-copy', main).addEventListener('click', function () {
+      canvas.toBlob(function (blob) {
+        if (!blob) { toast('Copy failed.'); return; }
+        if (navigator.clipboard && window.ClipboardItem) {
+          var item = {}; item[blob.type] = blob;
+          navigator.clipboard.write([new ClipboardItem(item)])
+            .then(function () { toast('Sketch image copied.'); })
+            .catch(function () { downloadBlob(blob, 'sketch.png'); toast('Clipboard blocked; image downloaded.'); });
+        } else { downloadBlob(blob, 'sketch.png'); toast('Image downloaded.'); }
+      }, 'image/png');
+    });
+    var onResize = function () { draw(); };
+    window.addEventListener('resize', onResize);
+    ui.editorCleanup = function () { window.removeEventListener('resize', onResize); };
+    draw();
+  };
+
+  /* ---------------- boot ---------------- */
+  function renderAll() {
+    applyTheme();
+    renderStatus(); renderRail(); renderTabs(); renderPanel(); renderMain(); renderInspector();
+  }
+  MPStore.S.onStatus = function () { renderStatus(); };
+
+  document.addEventListener('keydown', function (e) {
+    var mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
+    else if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      MPStore.flushSave().then(function () { toast('Saved.'); });
+    } else if (mod && e.key === 'Tab') {
+      e.preventDefault();
+      if (ui.tabs.length > 1) {
+        var i = ui.tabs.findIndex(function (t) { return t.eid === ui.activeEid; });
+        var n = ui.tabs[(i + (e.shiftKey ? -1 : 1) + ui.tabs.length) % ui.tabs.length];
+        if (n) activateTab(n.eid);
+      }
+    }
+  });
+  $('#tab-add').addEventListener('click', function () {
+    typePicker(function (t) {
+      var home = (ui.mainView.kind === 'project') ? ui.mainView.id : 'idea';
+      var el = createElement(t, home);
+      openElement(el.id);
+    }, 'New element');
+  });
+  $('#tab-reopen').addEventListener('click', reopenClosed);
+
+  MPStore.init().then(function () {
+    var w = ws();
+    var isEmpty = !Object.keys(w.elements).length && !w.projectOrder.length;
+    if (isEmpty) {
+      openModal('Welcome to Maker Place',
+        '<p>This workspace is empty. Load the built-in sample — a fictional ' +
+        '<strong>Desk Lamp Build</strong> project with every element type, plus a few loose ideas — ' +
+        'or start blank on a fresh canvas. The sample can be deleted at any time.</p>' +
+        '<p class="muted">Storage: your work is saved in this browser. On desktop Chrome/Edge you can ' +
+        'connect a real folder in Settings, and sync it between devices with Syncthing.</p>',
+        [
+          { label: 'Start blank', onClick: function () { startBlank(); } },
+          { label: 'Load sample data', cls: 'primary', onClick: function () {
+              var keep = ws().settings;
+              S.ws = MPSample.build(); S.ws.settings = keep;
+              MPStore.flushSave(); renderAll();
+              var first = getEl('el-enclosure-v2') || allElements()[0];
+              if (first) openElement(first.id);
+            } }
+        ]);
+      renderAll();
+      return;
+    }
+    renderAll();
+    // Reopen the most recent element, or a blank canvas.
+    var recent = w.recent.map(getEl).filter(Boolean)[0];
+    if (recent) openElement(recent.id);
+  });
+  function startBlank() {
+    var el = createElement('sketch', 'idea', { title: 'Blank canvas' });
+    renderAll();
+    openElement(el.id);
+  }
+  // First ever run with an existing-but-empty workspace still lands on a canvas.
+  setTimeout(function () {
+    if (!ui.tabs.length && ui.mainView.kind === 'home' && !$('#modal-root').innerHTML) {
+      var anySketch = allElements().filter(function (e) { return e.type === 'sketch'; })[0];
+      if (anySketch) openElement(anySketch.id);
+    }
+  }, 600);
+})();
