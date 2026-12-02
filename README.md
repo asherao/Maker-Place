@@ -35,6 +35,8 @@ In development. The design is being settled with an interactive simulation
 first; the web app will be published via GitHub Pages from this repository as
 it is built.
 
+Live site: https://asherao.github.io/Maker-Place/
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
