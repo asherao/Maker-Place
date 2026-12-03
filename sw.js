@@ -1,5 +1,5 @@
 /* Maker Place service worker — caches the app shell for offline use. */
-var CACHE = 'maker-place-v2';
+var CACHE = 'maker-place-v3';
 var SHELL = [
   './',
   'index.html',
@@ -33,17 +33,31 @@ self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
   var url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return; // external: network only
+  if (e.request.mode === 'navigate') {
+    // Network-first for page loads: updates land on the next open while
+    // online; the cache only answers when the network is unreachable.
+    e.respondWith(
+      fetch(e.request).then(function (resp) {
+        var copy = resp.clone();
+        caches.open(CACHE).then(function (c) { c.put('index.html', copy); });
+        return resp;
+      }).catch(function () { return caches.match('index.html'); })
+    );
+    return;
+  }
+  // Stale-while-revalidate for the shell files: serve the cache instantly,
+  // but always refresh it from the network in the background, so a pushed
+  // update is what the NEXT load serves instead of waiting on a cache bump.
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then(function (hit) {
-      if (hit) return hit;
-      return fetch(e.request).then(function (resp) {
-        var copy = resp.clone();
-        caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
+      var refresh = fetch(e.request).then(function (resp) {
+        if (resp && resp.ok) {
+          var copy = resp.clone();
+          caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
+        }
         return resp;
-      }).catch(function () {
-        if (e.request.mode === 'navigate') return caches.match('index.html');
-        return Response.error();
-      });
+      }).catch(function () { return hit || Response.error(); });
+      return hit || refresh;
     })
   );
 });
