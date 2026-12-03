@@ -27,11 +27,15 @@
     return {
       theme: 'dark', fontSize: 100, linkHandling: 'external',
       panelWidth: 292, inspectorSide: 'right', toolsSide: 'left',
-      railPos: 'left',           // left | right | top | bottom
+      railPos: 'left',           // left | right (top/bottom were removed in Queue #3)
       floats: {},                // tool id -> {x, y, w, h} for broken-out windows
       sketchGate: 0,             // pen pressure gate (0–0.4)
       sketchRamp: 'normal',      // soft | normal | firm
       sketchGain: 1,             // pen pressure gain (0.5–1.5)
+      sketchSmooth: 0,           // pen smoothing, 0–10 (Queue #3 scale)
+      sketchStab: 0,             // pen stabilizer, 0–10 (string = value × 4 world units)
+      gestureInertia: true,      // two-finger pan glides to a stop after release
+      customConverters: [],      // [{id, name, from, to, factor}] for the Conv panel
       privacy: {
         pin: null,
         browser: 'enabled',      // enabled | allowlist | disabled | disabled_pin
@@ -124,6 +128,8 @@
     Object.keys(ds).forEach(function (k) { if (ws.settings[k] === undefined) ws.settings[k] = ds[k]; });
     var dp = defaultSettings().privacy;
     Object.keys(dp).forEach(function (k) { if (ws.settings.privacy[k] === undefined) ws.settings.privacy[k] = dp[k]; });
+    // Queue #3 removed the top/bottom rail positions: fold saved values back to left.
+    if (ws.settings.railPos === 'top' || ws.settings.railPos === 'bottom') ws.settings.railPos = 'left';
     return ws;
   }
 

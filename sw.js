@@ -1,5 +1,5 @@
 /* Maker Place service worker — caches the app shell for offline use. */
-var CACHE = 'maker-place-v4';
+var CACHE = 'maker-place-v5';
 var SHELL = [
   './',
   'index.html',
@@ -20,8 +20,15 @@ var SHELL = [
   'js/app.js'
 ];
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); })
-    .then(function () { return self.skipWaiting(); }));
+  // No skipWaiting here: when an older worker is in control, this worker
+  // stays in the "waiting" state so the app can offer the update with its
+  // "A new version is ready" banner. The banner's Reload button posts
+  // SKIP_WAITING (below) to activate immediately. On a first install
+  // there is no incumbent, so the worker activates on its own.
+  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }));
+});
+self.addEventListener('message', function (e) {
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {

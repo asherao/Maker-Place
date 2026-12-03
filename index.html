@@ -41,12 +41,7 @@
 <script src="js/sample.js"></script>
 <script src="js/viewer3d.js"></script>
 <script src="js/app.js"></script>
-<script>
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', function () {
-    navigator.serviceWorker.register('sw.js').catch(function () {});
-  });
-}
-</script>
+<!-- The service worker is registered from js/app.js, which also watches
+     for a waiting worker and offers the update with a Reload banner. -->
 </body>
 </html>

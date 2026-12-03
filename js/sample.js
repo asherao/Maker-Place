@@ -27,8 +27,8 @@
 
     E['el-enclosure-v1'] = el('el-enclosure-v1', 'sketch', 'Enclosure sketch', 'v1', 'Done',
       ['enclosure', 'print'], P, {
-        template: 'dots', scaleMode: 'NTS', pxPerMm: 3,
-        titleBlock: { sheet: 'Enclosure', scale: 'NTS', rev: 'v1' },
+        template: 'dots', pxPerMm: 3,
+        titleBlock: { sheet: 'Enclosure', rev: 'v1' },
         activeLayerId: 'lay-1',
         layers: [{ id: 'lay-1', name: 'Outline', visible: true, locked: false, items: [
           stroke([[40, 40], [220, 40], [220, 160], [40, 160], [40, 40]], 3),
@@ -40,8 +40,8 @@
       }, 'First pass at the enclosure outline.');
     E['el-enclosure-v2'] = el('el-enclosure-v2', 'sketch', 'Enclosure sketch — wider base', 'v2', 'Active',
       ['enclosure', 'print'], P, {
-        template: 'dots', scaleMode: 'NTS', pxPerMm: 3,
-        titleBlock: { sheet: 'Enclosure', scale: 'NTS', rev: 'v2' },
+        template: 'dots', pxPerMm: 3,
+        titleBlock: { sheet: 'Enclosure', rev: 'v2' },
         activeLayerId: 'lay-1',
         layers: [{ id: 'lay-1', name: 'Outline', visible: true, locked: false, items: [
           stroke([[30, 50], [250, 50], [250, 170], [30, 170], [30, 50]], 3),
@@ -189,8 +189,8 @@
       ['gift'], 'idea', { text: 'Small clock for the desk: printed case, cheap movement, the lamp base shape scaled down would work.' });
     E['idea-kite-sketch'] = el('idea-kite-sketch', 'sketch', 'Kite brake doodle', 'v1', 'Draft',
       ['kite'], 'idea', {
-        template: 'dots', scaleMode: 'NTS', pxPerMm: 3,
-        titleBlock: { sheet: 'Doodle', scale: 'NTS', rev: '' },
+        template: 'dots', pxPerMm: 3,
+        titleBlock: { sheet: 'Doodle', rev: '' },
         activeLayerId: 'lay-1',
         layers: [{ id: 'lay-1', name: 'Sketch', visible: true, locked: false, items: [
           stroke([[50, 120], [90, 60], [130, 120], [90, 100], [50, 120]], 2),

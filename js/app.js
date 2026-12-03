@@ -46,6 +46,12 @@
   };
   var STATUSES = ['Draft', 'Active', 'Done'];
 
+  /* App release version — single source of truth. Shown at the bottom of
+     Settings (with the build date) and bumped once per pushed build:
+     V1 was 1.0, Queue #1 1.1, Queue #2 1.2, this Queue #3 build is 1.3.0. */
+  var VERSION = '1.3.0';
+  var BUILD_DATE = 'Dec 3, 2026';
+
   var ui = {
     panel: null,            // 'projects' | 'ideas' | 'browser' | 'calc' | 'trash' | 'settings'
     tabs: [],               // [{eid}] — a legacy pinned flag may exist in saved state; it is ignored
@@ -201,8 +207,8 @@
   function newElementData(type) {
     switch (type) {
       case 'sketch': return {
-        template: 'dots', scaleMode: 'NTS', pxPerMm: 3, unitMm: 10,
-        titleBlock: { sheet: '', scale: 'NTS', rev: '' }, activeLayerId: 'lay-1',
+        template: 'dots', pxPerMm: 3, unitMm: 10, _smoothV2: true,
+        titleBlock: { sheet: '', rev: '' }, activeLayerId: 'lay-1',
         layers: [{ id: 'lay-1', name: 'Layer 1', visible: true, locked: false, items: [] }]
       };
       case 'note': return { text: '' };
@@ -355,15 +361,16 @@
     { id: 'ideas', label: 'Ideas', icon: '💡' },
     { id: 'browser', label: 'Browser', icon: '🌐' },
     { id: 'calc', label: 'Calc', icon: '🧮' },
+    { id: 'conv', label: 'Conv', icon: '🔁' },
     { id: 'trash', label: 'Trash', icon: '🗑' },
     { id: 'settings', label: 'Settings', icon: '⚙' }
   ];
   function renderRail() {
     var rail = $('#rail');
     rail.innerHTML = '';
-    RAIL.forEach(function (r, i) {
+    RAIL.forEach(function (r) {
       if (r.id === 'browser' && browserRestricted()) return;
-      if (i === 4) { var sp = document.createElement('div'); sp.className = 'spacer'; rail.appendChild(sp); }
+      if (r.id === 'trash') { var sp = document.createElement('div'); sp.className = 'spacer'; rail.appendChild(sp); }
       var b = document.createElement('button');
       b.innerHTML = '<span class="ic">' + r.icon + '</span>' + esc(r.label);
       if (ui.panel === r.id) b.className = 'active';
@@ -443,6 +450,7 @@
     else if (id === 'ideas') renderIdeasPanel(p);
     else if (id === 'browser') renderBrowserPanel(p);
     else if (id === 'calc') renderCalcPanel(p);
+    else if (id === 'conv') renderConvPanel(p);
     else if (id === 'trash') renderTrashPanel(p);
     else if (id === 'settings') renderSettingsPanel(p);
   }
@@ -453,11 +461,11 @@
     renderPanelContent(ui.panel, p);
     if (ui.panel === 'projects' || ui.panel === 'ideas') attachPanelResize(p);
   }
-  /* Drag handle on the Projects/Ideas panel edge: the size is remembered
+  /* Drag handle on the Projects/Ideas panel edge: the width is remembered
      in settings and applied through the --panel-w variable, so the main
      area (and the sketch canvas, via its ResizeObserver) adjusts live.
-     With the rail on the right the handle flips side; with the rail on
-     top/bottom the same value sizes the strip's height instead. */
+     With the rail on the right the handle flips side and the drag sign
+     reverses with it. */
   function attachPanelResize(p) {
     var handle = document.createElement('div');
     handle.className = 'panel-resize';
@@ -465,16 +473,13 @@
     p.appendChild(handle);
     handle.addEventListener('pointerdown', function (e) {
       e.preventDefault();
-      var pos = ws().settings.railPos || 'left';
-      var startX = e.clientX, startY = e.clientY;
+      var pos = ws().settings.railPos === 'right' ? 'right' : 'left';
+      var startX = e.clientX;
       var startW = ws().settings.panelWidth || 292;
       var cur = startW;
       handle.classList.add('dragging');
       var move = function (ev) {
-        var d = pos === 'right' ? startX - ev.clientX
-          : pos === 'top' ? ev.clientY - startY
-          : pos === 'bottom' ? startY - ev.clientY
-          : ev.clientX - startX;
+        var d = pos === 'right' ? startX - ev.clientX : ev.clientX - startX;
         cur = Math.min(520, Math.max(220, startW + d));
         document.documentElement.style.setProperty('--panel-w', cur + 'px');
       };
@@ -499,7 +504,8 @@
   var floatZ = 41;
   var FLOAT_DEFAULTS = {
     browser: { x: 130, y: 84, w: 470, h: 540 },
-    calc: { x: 210, y: 104, w: 360, h: 540 }
+    calc: { x: 210, y: 104, w: 360, h: 540 },
+    conv: { x: 280, y: 124, w: 370, h: 560 }
   };
   function floatPos(id) {
     var d = FLOAT_DEFAULTS[id] || { x: 120, y: 90, w: 400, h: 480 };
@@ -951,6 +957,18 @@
   }
 
   /* ---------------- inspector ---------------- */
+  /* Push an element's name/status/version into the open editor's header
+     line fields (the reverse of the header's own syncInspector path), so
+     edits made in the Properties pane show in the title line and tab at
+     once. Fields the user is standing in are never overwritten. */
+  function syncHeaderFromEl(el) {
+    if (ui.mainView.kind !== 'element' || ui.mainView.id !== el.id) return;
+    var main = $('#main');
+    var t = $('#eh-title', main), s = $('#eh-status', main), v = $('#eh-ver', main);
+    if (t && document.activeElement !== t) t.value = el.title;
+    if (s && document.activeElement !== s) s.value = el.status;
+    if (v && document.activeElement !== v) v.value = el.version;
+  }
   function renderInspector() {
     var ins = $('#inspector');
     var el = ui.inspectorEid ? getEl(ui.inspectorEid) : null;
@@ -981,7 +999,9 @@
       ((el.history && el.history.length) ? '' : '<span class="muted">No snapshots yet.</span>') + '</div>';
     $('#ins-close', ins).addEventListener('click', function () { ui.inspectorOpen = false; renderInspector(); });
     var bind = function (id, fn) {
-      $(id, ins).addEventListener('change', function (e) { fn(e.target.value); touchEl(el); renderTabs(); });
+      $(id, ins).addEventListener('change', function (e) {
+        fn(e.target.value); touchEl(el); renderTabs(); syncHeaderFromEl(el);
+      });
     };
     bind('#ins-title', function (v) { el.title = v; });
     bind('#ins-version', function (v) { el.version = v; });
@@ -1147,12 +1167,11 @@
       '<button class="small' + (st.inspectorSide !== 'left' ? ' toggle-on' : '') + '" data-insp="right">Right</button>' +
       '<button class="small' + (st.inspectorSide === 'left' ? ' toggle-on' : '') + '" data-insp="left">Left</button></div>' +
       '<label>Menu bar position</label><div class="row">' +
-      [['left', 'Left'], ['right', 'Right'], ['top', 'Top'], ['bottom', 'Bottom']].map(function (o) {
+      [['left', 'Left'], ['right', 'Right']].map(function (o) {
         return '<button class="small' + ((st.railPos || 'left') === o[0] ? ' toggle-on' : '') +
           '" data-railpos="' + o[0] + '">' + o[1] + '</button>';
       }).join('') + '</div>' +
-      '<p class="muted">With the menu bar on the top or bottom, panels open as horizontal strips and scroll left-to-right; the panel drag handle then sizes the strip\'s height.</p>' +
-      '<p class="muted">For left-handed use, the inspector can sit on the left; in a sketch, the tool bar can be mirrored to the right from its own top row. The Projects and Ideas panels resize by dragging their right edge.</p>' +
+      '<p class="muted">For left-handed use, the inspector can sit on the left; in a sketch, the tool bar can be mirrored to the right from its own top row. The Projects and Ideas panels resize by dragging their free edge.</p>' +
       '<h3>Storage</h3>' +
       '<p class="muted" id="set-storage-mode"></p>' +
       (S.fsSupported ? '<button class="small" id="set-folder">Choose / connect a folder…</button>' :
@@ -1163,7 +1182,9 @@
       '<h3>Privacy and Parental Controls</h3><div id="pv-body">' + privacyBody + '</div>' +
       '<h3>Data</h3>' +
       '<div class="row"><button class="small" id="set-sample">Reset to sample data</button>' +
-      '<button class="small danger" id="set-wipe">Erase everything</button></div>';
+      '<button class="small danger" id="set-wipe">Erase everything</button></div>' +
+      '<p class="muted" id="set-version" style="text-align:center;margin-top:1.2rem;font-size:0.85em">Maker Place v' +
+      VERSION + ' · ' + BUILD_DATE + '</p>';
     $('#set-storage-mode', p).textContent = S.mode === 'folder'
       ? 'Folder: "' + S.folderName + '" (synced by Syncthing if the folder is shared).'
       : 'This browser only.';
@@ -1263,13 +1284,9 @@
     var wb = $('#workbench');
     if (wb) {
       wb.classList.toggle('insp-left', st.inspectorSide === 'left');
-      var rp = st.railPos || 'left';
-      ['left', 'right', 'top', 'bottom'].forEach(function (side) {
-        wb.classList.toggle('rail-' + side, rp === side);
-      });
-      // Top/bottom rails turn the panel into a horizontal strip.
-      var panel = $('#panel');
-      if (panel) panel.classList.toggle('panel-h', rp === 'top' || rp === 'bottom');
+      // The rail sits on the left or right only (top/bottom were removed);
+      // anything else saved falls back to left.
+      wb.classList.toggle('rail-right', st.railPos === 'right');
     }
   }
 
@@ -1280,14 +1297,34 @@
     document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 400);
   }
-  function addElementToZip(zip, el, folder) {
-    zip.file(folder + 'elements/' + el.id + '.json', JSON.stringify(el, null, 2));
-    if (el.data && el.data.assetFile) {
-      return MPStore.readAsset(el).then(function (blob) {
-        if (blob) return zip.file(folder + 'assets/' + el.data.assetFile, blob);
+  /* Asset files an element depends on: its own data.assetFile (Asset /
+     3D Model elements) plus every folder-mode image item in a sketch.
+     Browser-mode sketch images are data URLs inside the JSON and travel
+     on their own — only file-backed images need embedding. */
+  function elementAssetFiles(el) {
+    var names = [];
+    if (el.data && el.data.assetFile) names.push(el.data.assetFile);
+    if (el.type === 'sketch' && el.data && el.data.layers) {
+      el.data.layers.forEach(function (lay) {
+        (lay.items || []).forEach(function (it) {
+          if (it.kind === 'image' && it.assetFile && names.indexOf(it.assetFile) < 0) names.push(it.assetFile);
+        });
       });
     }
-    return Promise.resolve();
+    return names;
+  }
+  function addElementToZip(zip, el, folder) {
+    zip.file(folder + 'elements/' + el.id + '.json', JSON.stringify(el, null, 2));
+    var chain = Promise.resolve();
+    elementAssetFiles(el).forEach(function (name) {
+      chain = chain.then(function () {
+        var shim = { home: el.home, data: { assetFile: name } };
+        return MPStore.readAsset(shim).then(function (blob) {
+          if (blob) zip.file(folder + 'assets/' + name, blob);
+        });
+      });
+    });
+    return chain;
   }
   function backupZip() {
     var zip = new JSZip();
@@ -1306,13 +1343,14 @@
     });
     allElements().filter(function (e) { return e.home === 'idea'; }).forEach(function (el) {
       zip.file('ideas/' + el.id + '.json', JSON.stringify(el, null, 2));
-      if (el.data && el.data.assetFile) {
+      elementAssetFiles(el).forEach(function (name) {
         chain = chain.then(function () {
-          return MPStore.readAsset(el).then(function (blob) {
-            if (blob) zip.file('ideas/assets/' + el.data.assetFile, blob);
+          var shim = { home: el.home, data: { assetFile: name } };
+          return MPStore.readAsset(shim).then(function (blob) {
+            if (blob) zip.file('ideas/assets/' + name, blob);
           });
         });
-      }
+      });
     });
     chain.then(function () { return zip.generateAsync({ type: 'blob' }); })
       .then(function (blob) {
@@ -1358,12 +1396,36 @@
               var el = JSON.parse(et);
               el.home = pr.id;
               ws().elements[el.id] = el;
-              if (el.data && el.data.assetFile) {
-                var af = zip.file(base + 'assets/' + el.data.assetFile);
-                if (af) {
-                  return af.async('blob').then(function (blob) { return MPStore.saveAsset(el, blob); });
-                }
-              }
+              // Write back every file the element depends on — its own
+              // asset and any folder-mode sketch images — so pictures
+              // reappear after a restore, not just the JSON. Folder mode
+              // writes real files; browser mode has no asset files, so
+              // the bytes are folded back in as data URLs (the same form
+              // browser-mode uploads take).
+              var restore = Promise.resolve();
+              elementAssetFiles(el).forEach(function (name) {
+                var af = zip.file(base + 'assets/' + name);
+                if (!af) return;
+                restore = restore.then(function () {
+                  return af.async('blob').then(function (blob) {
+                    if (S.mode === 'folder') {
+                      var shim = { home: el.home, data: { assetFile: name } };
+                      return MPStore.saveAsset(shim, blob);
+                    }
+                    return fileToDataUrl(blob).then(function (du) {
+                      if (el.data && el.data.assetFile === name) { el.data.dataUrl = du; return; }
+                      (el.data.layers || []).forEach(function (lay) {
+                        (lay.items || []).forEach(function (it) {
+                          if (it.kind === 'image' && it.assetFile === name) {
+                            it.dataUrl = du; it.assetFile = null;
+                          }
+                        });
+                      });
+                    });
+                  });
+                });
+              });
+              return restore;
             });
           });
         });
@@ -1471,7 +1533,7 @@
     });
   }
 
-  /* ---------------- calc panel ---------------- */
+  /* ---------------- calc panel (calculator only) ---------------- */
   function renderCalcPanel(p) {
     p.innerHTML = '<div class="row spread"><h2>Calc</h2>' +
       (p.getAttribute('data-float') ? '' : '<button class="small" id="calc-break">Break out ⧉</button>') + '</div>' +
@@ -1479,25 +1541,7 @@
       '<input type="text" id="calc-expr" class="calc-display" style="margin-top:0.4rem" placeholder="e.g. (12.5*4)/2 + 3^2">' +
       '<div id="calc-out" class="calc-out"></div>' +
       '<div id="calc-keys" class="calc-keys"></div></div>' +
-      '<div class="card"><strong>Length</strong><div class="row">' +
-      '<input type="number" id="cv-len-v" class="narrow"><select id="cv-len-a">' +
-      ['mm', 'cm', 'm', 'in', 'ft'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select>→' +
-      '<select id="cv-len-b">' + ['mm', 'cm', 'm', 'in', 'ft'].map(function (u, i) { return '<option' + (i === 3 ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
-      '<strong id="cv-len-out"></strong></div></div>' +
-      '<div class="card"><strong>Weight</strong><div class="row">' +
-      '<input type="number" id="cv-w-v" class="narrow"><select id="cv-w-a">' +
-      ['g', 'kg', 'oz', 'lb'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select>→' +
-      '<select id="cv-w-b">' + ['g', 'kg', 'oz', 'lb'].map(function (u, i) { return '<option' + (i === 2 ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
-      '<strong id="cv-w-out"></strong></div></div>' +
-      '<div class="card"><strong>Temperature</strong><div class="row">' +
-      '<input type="number" id="cv-t-v" class="narrow"><select id="cv-t-a"><option>°C</option><option>°F</option><option>K</option></select>→' +
-      '<select id="cv-t-b"><option>°C</option><option selected>°F</option><option>K</option></select>' +
-      '<strong id="cv-t-out"></strong></div></div>' +
-      '<div class="card"><strong>Filament cost</strong>' +
-      '<label>Spool price ($)</label><input type="number" id="cv-f-p" class="narrow" value="20">' +
-      '<label>Spool weight (g)</label><input type="number" id="cv-f-w" class="narrow" value="1000">' +
-      '<label>Used (g)</label><input type="number" id="cv-f-u" class="narrow" value="85">' +
-      '<p>Cost of print: <strong id="cv-f-out"></strong></p></div>';
+      '<p class="muted">Unit conversions live in the Conv panel.</p>';
     var brk = $('#calc-break', p);
     if (brk) brk.addEventListener('click', function () { breakOut('calc'); });
     var expr = $('#calc-expr', p), out = $('#calc-out', p);
@@ -1526,6 +1570,47 @@
         });
         $('#calc-keys', p).appendChild(b);
       });
+  }
+
+  /* ---------------- conv panel (conversions) ----------------
+     The popular converters (Length, Weight, Temperature) and the filament
+     cost calculator moved here from Calc, plus a custom-converter
+     builder at the bottom: name your own From → To pair with a factor
+     ("1 <from> = <factor> <to>"); saved converters appear as working
+     rows above the builder and are stored in settings. */
+  function renderConvPanel(p) {
+    var customs = ws().settings.customConverters || [];
+    p.innerHTML = '<div class="row spread"><h2>Conv</h2>' +
+      (p.getAttribute('data-float') ? '' : '<button class="small" id="conv-break">Break out ⧉</button>') + '</div>' +
+      '<div class="card"><strong>Length</strong><div class="row">' +
+      '<input type="number" id="cv-len-v" class="narrow"><select id="cv-len-a">' +
+      ['mm', 'cm', 'm', 'in', 'ft'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select>→' +
+      '<select id="cv-len-b">' + ['mm', 'cm', 'm', 'in', 'ft'].map(function (u, i) { return '<option' + (i === 3 ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
+      '<strong id="cv-len-out"></strong></div></div>' +
+      '<div class="card"><strong>Weight</strong><div class="row">' +
+      '<input type="number" id="cv-w-v" class="narrow"><select id="cv-w-a">' +
+      ['g', 'kg', 'oz', 'lb'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select>→' +
+      '<select id="cv-w-b">' + ['g', 'kg', 'oz', 'lb'].map(function (u, i) { return '<option' + (i === 2 ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
+      '<strong id="cv-w-out"></strong></div></div>' +
+      '<div class="card"><strong>Temperature</strong><div class="row">' +
+      '<input type="number" id="cv-t-v" class="narrow"><select id="cv-t-a"><option>°C</option><option>°F</option><option>K</option></select>→' +
+      '<select id="cv-t-b"><option>°C</option><option selected>°F</option><option>K</option></select>' +
+      '<strong id="cv-t-out"></strong></div></div>' +
+      '<div class="card"><strong>Filament cost</strong>' +
+      '<label>Spool price ($)</label><input type="number" id="cv-f-p" class="narrow" value="20">' +
+      '<label>Spool weight (g)</label><input type="number" id="cv-f-w" class="narrow" value="1000">' +
+      '<label>Used (g)</label><input type="number" id="cv-f-u" class="narrow" value="85">' +
+      '<p>Cost of print: <strong id="cv-f-out"></strong></p></div>' +
+      '<div id="conv-customs"></div>' +
+      '<div class="card"><strong>Custom converter</strong>' +
+      '<label>Name</label><input type="text" id="cc-name" placeholder="e.g. Steps to mm">' +
+      '<div class="row"><span>1</span><input type="text" id="cc-from" class="narrow" placeholder="from unit">' +
+      '<span>=</span><input type="number" id="cc-factor" class="narrow" step="any" placeholder="factor">' +
+      '<input type="text" id="cc-to" class="narrow" placeholder="to unit"></div>' +
+      '<p class="muted">Reads as: 1 &lt;from&gt; = factor &lt;to&gt;.</p>' +
+      '<button class="small primary" id="cc-add">Add converter</button></div>';
+    var brk = $('#conv-break', p);
+    if (brk) brk.addEventListener('click', function () { breakOut('conv'); });
     var LEN = { mm: 1, cm: 10, m: 1000, in: 25.4, ft: 304.8 };
     var conv = function (vId, aId, bId, outId, table) {
       var upd = function () {
@@ -1553,6 +1638,44 @@
     };
     ['#cv-f-p', '#cv-f-w', '#cv-f-u'].forEach(function (id) { $(id, p).addEventListener('input', fUpd); });
     fUpd();
+    // Saved custom converters: one working row each.
+    var cbox = $('#conv-customs', p);
+    customs.forEach(function (cc) {
+      var card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = '<div class="row spread"><strong>' + esc(cc.name) + '</strong>' +
+        '<button class="small danger" title="Delete this converter">×</button></div>' +
+        '<div class="row"><input type="number" class="narrow cc-val"><span>' + esc(cc.from) + '</span>→' +
+        '<strong class="cc-out"></strong><span>' + esc(cc.to) + '</span></div>' +
+        '<p class="muted" style="margin-bottom:0">1 ' + esc(cc.from) + ' = ' + esc(String(cc.factor)) + ' ' + esc(cc.to) + '</p>';
+      var val = $('.cc-val', card), out = $('.cc-out', card);
+      var upd = function () {
+        var v = parseFloat(val.value);
+        out.textContent = isNaN(v) ? '' : MPFormula.fmt(v * cc.factor);
+      };
+      val.addEventListener('input', upd);
+      $('button.danger', card).addEventListener('click', function () {
+        ws().settings.customConverters = (ws().settings.customConverters || [])
+          .filter(function (x) { return x.id !== cc.id; });
+        MPStore.touch(); renderConvPanel(p);
+      });
+      cbox.appendChild(card);
+    });
+    $('#cc-add', p).addEventListener('click', function () {
+      var name = $('#cc-name', p).value.trim();
+      var from = $('#cc-from', p).value.trim();
+      var to = $('#cc-to', p).value.trim();
+      var factor = parseFloat($('#cc-factor', p).value);
+      if (!name || !from || !to) { toast('A custom converter needs a name, a From unit and a To unit.'); return; }
+      if (isNaN(factor) || factor === 0) { toast('Enter a non-zero factor: 1 ' + from + ' = factor ' + to + '.'); return; }
+      ws().settings.customConverters = ws().settings.customConverters || [];
+      ws().settings.customConverters.push({
+        id: MPStore.uid('cc'), name: name, from: from, to: to, factor: factor
+      });
+      MPStore.touch();
+      renderConvPanel(p);
+      toast('Converter "' + name + '" added.');
+    });
   }
 
   /* ---------------- reference picker ---------------- */
@@ -1756,44 +1879,62 @@
       if (fill) fill.style.width = (c.total ? Math.round(c.done / c.total * 100) : 0) + '%';
       if (txt) txt.textContent = c.done + ' of ' + c.total + ' checked';
     }
-    /* Manual reorder: drag by the ⠿ handle. The dragged row follows the
-       pointer via a transform; when it crosses a sibling's midpoint the
-       row is moved in the DOM and the siblings FLIP-animate into their
-       new slots. On drop, the visible rows' new sequence is written back
-       into the slots the visible items occupied (hidden items stay put). */
+    /* Manual reorder: drag by the ⠿ handle.
+       Glitch fixes (Queue #3): the previous version (a) measured FLIP
+       deltas from getBoundingClientRect() while earlier FLIP transforms
+       were still animating, so the "old" positions it inverted from were
+       mid-flight and errors compounded into jitter/oscillation at slot
+       boundaries; (b) cleared the dragged row's transform AFTER removing
+       the .cl-dragging class that disables its transition, so on drop the
+       row animated a spurious slide back to its slot; and (c) finished
+       with a full editor draw(), rebuilding every row node and killing
+       the settle — the visible flash.
+       Now: crossing decisions use offsetTop/offsetHeight only (layout
+       values that transforms can never pollute, so a stationary pointer
+       has a stable target and each boundary is crossed exactly once);
+       FLIP snapshots are taken with sibling transforms cleared and a
+       forced reflow, so deltas are measured from true layout positions;
+       and drop writes the data order from the DOM as it stands, with no
+       re-render at all. */
     function startClDrag(e, row, handle) {
       e.preventDefault();
       if (handle.setPointerCapture) { try { handle.setPointerCapture(e.pointerId); } catch (err) {} }
       var box = row.parentNode;
       var startY = e.clientY, dy = 0;
       row.classList.add('cl-dragging');
+      function visibleRows() {
+        return $$('.cl-row', box).filter(function (r) { return r.style.display !== 'none'; });
+      }
       function move(ev) {
+        ev.preventDefault();
         dy = ev.clientY - startY;
         var center = row.offsetTop + dy + row.offsetHeight / 2;
-        var others = $$('.cl-row', box).filter(function (r) { return r !== row && r.style.display !== 'none'; });
+        var others = visibleRows().filter(function (r) { return r !== row; });
         var before = null;
         for (var i = 0; i < others.length; i++) {
           if (center < others[i].offsetTop + others[i].offsetHeight / 2) { before = others[i]; break; }
         }
         if (before !== row.nextElementSibling && before !== row) {
+          // Snapshot true layout tops: kill any in-flight FLIP transforms
+          // first (with transitions off), then force a reflow.
+          others.forEach(function (r) { r.style.transition = 'none'; r.style.transform = ''; });
+          void box.offsetHeight;
           var tops = {};
-          $$('.cl-row', box).forEach(function (r) {
-            if (r !== row) tops[r.getAttribute('data-i')] = r.getBoundingClientRect().top;
-          });
+          others.forEach(function (r) { tops[r.getAttribute('data-i')] = r.getBoundingClientRect().top; });
           var oldTop = row.offsetTop;
           if (before) box.insertBefore(row, before); else box.appendChild(row);
           dy -= (row.offsetTop - oldTop); // keep the row under the pointer
-          $$('.cl-row', box).forEach(function (r) {
-            if (r === row) return;
+          others.forEach(function (r) {
             var old = tops[r.getAttribute('data-i')];
             if (old == null) return;
             var d = old - r.getBoundingClientRect().top;
             if (d) {
-              r.style.transition = 'none';
               r.style.transform = 'translateY(' + d + 'px)';
               void r.getBoundingClientRect();
               r.style.transition = '';
               r.style.transform = '';
+            } else {
+              r.style.transition = '';
             }
           });
         }
@@ -1803,16 +1944,20 @@
         handle.removeEventListener('pointermove', move);
         handle.removeEventListener('pointerup', up);
         handle.removeEventListener('pointercancel', up);
-        row.classList.remove('cl-dragging');
+        // Clear the transform while the no-transition drag class is still
+        // on, then remove the class: no slide-home animation, no flash.
         row.style.transform = '';
-        var rowsNow = $$('.cl-row', box).filter(function (r) { return r.style.display !== 'none'; });
-        var visIdx = rowsNow.map(function (r) { return parseInt(r.getAttribute('data-i'), 10); });
+        void row.offsetHeight;
+        row.classList.remove('cl-dragging');
+        // The DOM already shows the final order — just persist it. The
+        // visible rows' new sequence goes into the slots the visible
+        // items occupied, so filter-hidden items keep their places.
+        var visIdx = visibleRows().map(function (r) { return parseInt(r.getAttribute('data-i'), 10); });
         var slots = visIdx.slice().sort(function (a, b) { return a - b; });
         var items = el.data.items, rebuilt = items.slice();
         visIdx.forEach(function (oldIdx, k) { rebuilt[slots[k]] = items[oldIdx]; });
         var changedOrder = rebuilt.some(function (it, i) { return it !== items[i]; });
         if (changedOrder) { el.data.items = rebuilt; touchEl(el); }
-        draw();
       }
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', up);
@@ -2344,6 +2489,7 @@
     var touchPtrs = {};      // pointerId -> {x, y} client coords (touch only)
     var gesture = null;      // active two-finger gesture state
     var gestureBlock = false; // true after a gesture until every finger lifts
+    var pendingGlide = null; // pan velocity held until the last finger lifts (inertia)
     var chipTimer = null;
     var selected = null; // {layerId, index}
     var undoStack = [], redoStack = [];
@@ -2352,9 +2498,38 @@
     var selGeom = null; // hit geometry for the selection handles, refreshed by paint()
     var imgCache = {};  // image source key -> {img, ok} for 'image' items
     var pressureOn = ws().settings.sketchPressure !== false;
-    var smoothLevel = parseInt(ws().settings.sketchSmooth || '0', 10) || 0; // smoothing passes: 0 Off, 1 Low, 2 Med, 3 High
-    var stabLevel = parseInt(ws().settings.sketchStab || '0', 10) || 0;
-    var STAB_LEN = [0, 10, 26];
+    // Smooth and Stabilizer are 0–10 scales (Queue #3). The settings were
+    // migrated at boot; per-stroke smooth values are migrated just below.
+    var smoothLevel = Math.min(10, Math.max(0, parseInt(ws().settings.sketchSmooth, 10) || 0));
+    var stabLevel = Math.min(10, Math.max(0, parseInt(ws().settings.sketchStab, 10) || 0));
+    if (!data._smoothV2) {
+      // Strokes saved by older builds store smoothing as 0–3 passes.
+      var SMOOTH_MIGRATE = [0, 3, 6, 10];
+      data.layers.forEach(function (lay) {
+        (lay.items || []).forEach(function (it) {
+          if (it.kind === 'stroke' && typeof it.smooth === 'number') {
+            it.smooth = SMOOTH_MIGRATE[Math.min(3, Math.max(0, Math.round(it.smooth)))];
+          }
+        });
+      });
+      data._smoothV2 = true;
+      touchEl(el);
+    }
+    /* Pen pipeline state (item 15): the live stroke is composited over a
+       snapshot of the rest of the scene and repainted on rAF, fed by
+       coalesced pen samples; predicted samples draw a fading tail that
+       is never stored. penDownId gives palm rejection: while a pen is
+       down, touch pointers are ignored entirely. */
+    var penDownId = null;
+    var predictedPts = [];       // [[x, y, factor], ...] display-only tail
+    var baseCanvas = null;       // scene snapshot under the live stroke
+    var rafId = null;            // shared rAF handle (live stroke + inertia)
+    /* Two-finger inertia (item 16): pan velocity sampled during the
+       gesture, in unit-space per frame; glides with exponential decay. */
+    var inertiaOn = ws().settings.gestureInertia !== false;
+    var glide = null;            // {vx, vy} while gliding
+    var gestureVel = [];         // [{t, x, y}] recent midpoint samples (unit space)
+    var INERTIA_DECAY = 0.94;    // velocity multiplier per frame
     // Pressure mapping (settings, adjusted in the Pen reveal): a gate
     // below which pressure counts as 0, a ramp curve (soft/normal/firm),
     // and a gain on the pressure contribution. Applied at capture time;
@@ -2389,7 +2564,6 @@
       '<option value="left"' + (ws().settings.toolsSide !== 'right' ? ' selected' : '') + '>Left</option>' +
       '<option value="right"' + (ws().settings.toolsSide === 'right' ? ' selected' : '') + '>Right</option></select>' +
       '</div>' +
-      '<div class="toolbar" id="sk-opts"></div>' +
       '<div class="sketch-body' + (ws().settings.toolsSide === 'right' ? ' tools-right' : '') + '">' +
       '<div class="sketch-tools-v" id="sk-tools">' +
       ['select', 'pen', 'highlight', 'eraser', 'shape', 'dim', 'label'].map(function (t) {
@@ -2398,21 +2572,26 @@
       '</div>' +
       '<div class="sketch-main"><div class="sketch-canvas-box"><canvas class="sketch" id="sk-canvas" width="960" height="660"></canvas>' +
       '<div id="sk-rotchip" class="sk-rotchip hidden" title="View rotation — tap to reset"></div></div></div>' +
-      '</div>' +
-      '<div class="row"><div class="grow"><strong>Layers</strong><div id="sk-layers"></div></div></div>' +
-      '<div class="toolbar"><label style="margin:0">Template</label><select id="sk-template">' +
+      // Tool settings column (right side, Photoshop-style): the active
+      // tool's options, the selection bar, and the canvas/layer controls
+      // live here. It collapses to the thin strip beside it.
+      '<div class="sketch-settings" id="sk-settings">' +
+      '<div class="sk-set-block"><strong>Tool settings</strong><div class="toolbar" id="sk-opts"></div></div>' +
+      '<div id="sk-selbar"></div>' +
+      '<div class="sk-set-block"><strong>Canvas</strong>' +
+      '<div class="row"><label style="margin:0">Template</label><select id="sk-template">' +
       ['dots', 'grid', 'graph', 'blank'].map(function (t) {
         return '<option' + (t === data.template ? ' selected' : '') + '>' + t + '</option>';
-      }).join('') + '</select>' +
-      '<label style="margin:0">1 square =</label>' +
-      '<input type="number" id="sk-unit" class="narrow" min="1" max="100" step="1" value="' + (data.unitMm || 10) + '"><span class="muted">mm</span>' +
-      '<label style="margin:0">Scale</label><select id="sk-scale">' +
-      '<option value="NTS"' + (data.scaleMode === 'NTS' ? ' selected' : '') + '>NOT TO SCALE</option>' +
-      '<option value="SCALE"' + (data.scaleMode === 'SCALE' ? ' selected' : '') + '>TO SCALE</option></select>' +
-      '<input type="text" id="sk-scaletxt" class="narrow" placeholder="1:1" value="' + esc(data.titleBlock.scale || '') + '">' +
-      '<button class="small" id="sk-export">Export preview</button>' +
-      '<button class="small" id="sk-copy">Copy image</button></div>' +
-      '<div id="sk-selbar"></div></div>';
+      }).join('') + '</select></div>' +
+      '<div class="row"><label style="margin:0">1 square =</label>' +
+      '<input type="number" id="sk-unit" class="narrow" min="1" max="100" step="1" value="' + (data.unitMm || 10) + '"><span class="muted">mm</span></div>' +
+      '<label style="margin:0"><input type="checkbox" id="sk-inertia"' + (inertiaOn ? ' checked' : '') + '> Inertia — two-finger pans glide to a stop</label>' +
+      '<div class="row"><button class="small" id="sk-export">Export preview</button>' +
+      '<button class="small" id="sk-copy">Copy image</button></div></div>' +
+      '<div class="sk-set-block"><strong>Layers</strong><div id="sk-layers"></div></div>' +
+      '</div>' +
+      '<button id="sk-settoggle" title="Show or hide the tool settings column">›</button>' +
+      '</div></div>';
     var canvas = $('#sk-canvas', main), ctx = canvas.getContext('2d');
 
     function activeLayer() {
@@ -2518,15 +2697,20 @@
         }
         var sp = pts;
         if (it.smooth && pts.length > 2) {
+          // Smoothing strength is a 0–10 value: three blend passes toward
+          // the [0.25, 0.5, 0.25] neighbour average, each pass lerping by
+          // value/10. 0 never reaches here (raw points); 10 = three full
+          // passes, the old maximum; everything between is monotonic.
+          var st = Math.min(1, it.smooth / 10);
           sp = pts.map(function (pt) { return pt.slice(); });
-          for (var pass = 0; pass < it.smooth; pass++) {
+          for (var pass = 0; pass < 3; pass++) {
             var out = [sp[0]];
             for (var mi = 1; mi < sp.length - 1; mi++) {
               var pa = sp[mi - 1], cu = sp[mi], ne = sp[mi + 1];
               out.push([
-                pa[0] * 0.25 + cu[0] * 0.5 + ne[0] * 0.25,
-                pa[1] * 0.25 + cu[1] * 0.5 + ne[1] * 0.25,
-                pf(pa) * 0.25 + pf(cu) * 0.5 + pf(ne) * 0.25
+                cu[0] + (pa[0] * 0.25 + cu[0] * 0.5 + ne[0] * 0.25 - cu[0]) * st,
+                cu[1] + (pa[1] * 0.25 + cu[1] * 0.5 + ne[1] * 0.25 - cu[1]) * st,
+                pf(cu) + (pf(pa) * 0.25 + pf(cu) * 0.5 + pf(ne) * 0.25 - pf(cu)) * st
               ]);
             }
             out.push(sp[sp.length - 1]); sp = out;
@@ -2717,16 +2901,10 @@
       var home = el.home === 'idea' ? 'Idea' : ((ws().projects[el.home] || {}).name || 'Project');
       fitFont(c, home + ' — ' + (data.titleBlock.sheet || el.title), 292, 13, '700');
       c.fillText(home + ' — ' + (data.titleBlock.sheet || el.title), bx + 8, by + 21);
-      var scaleTxt = data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1');
-      fitFont(c, 'Scale: ' + scaleTxt + '   Rev: ' + (data.titleBlock.rev || el.version) +
+      fitFont(c, 'Rev: ' + (data.titleBlock.rev || el.version) +
         '   ' + new Date().toLocaleDateString(), 292, 12, '');
-      c.fillText('Scale: ' + scaleTxt + '   Rev: ' + (data.titleBlock.rev || el.version) +
+      c.fillText('Rev: ' + (data.titleBlock.rev || el.version) +
         '   ' + new Date().toLocaleDateString(), bx + 8, by + 55);
-      if (data.scaleMode === 'NTS') {
-        c.font = '800 17px system-ui';
-        c.strokeRect(8, 8, 168, 30);
-        c.fillText('NOT TO SCALE', 18, 30);
-      }
       c.restore();
     }
     function itemAt(layerId, index) {
@@ -2825,27 +3003,50 @@
         b.classList.toggle('toggle-on', b.getAttribute('data-tool') === tool);
       });
       if (tool === 'pen' || tool === 'highlight') {
-        // The Pen reveal: everything pen-shaped, as compact toggles.
+        // The Pen reveal: toggles for the on/off-shaped settings, and
+        // 0–10 slider + number pairs for Smooth and Stabilizer.
+        var scaleRow = function (label, id, val) {
+          return '<span class="seg-label">' + label + '</span>' +
+            '<input type="range" class="mini" id="' + id + '" min="0" max="10" step="1" value="' + val + '">' +
+            '<input type="number" class="pp-num" id="' + id + '-n" min="0" max="10" step="1" value="' + val + '">';
+        };
         box.innerHTML = thickHTML() + colorHTML() +
           segHTML('Pressure', 'pressure', [['on', 'On'], ['off', 'Off']], pressureOn ? 'on' : 'off') +
-          segHTML('Smooth', 'smooth', [['0', 'Off'], ['1', 'Low'], ['2', 'Med'], ['3', 'High']], smoothLevel) +
-          segHTML('Stabilizer', 'stab', [['0', 'Off'], ['1', 'Short'], ['2', 'Long']], stabLevel) +
+          scaleRow('Smooth', 'pp-smooth', smoothLevel) +
+          scaleRow('Stabilizer', 'pp-stab', stabLevel) +
           segHTML('Ramp', 'ramp', [['soft', 'Soft'], ['normal', 'Normal'], ['firm', 'Firm']], pressRamp) +
           '<span class="seg-label">Gate</span>' +
           '<input type="range" class="mini" id="pp-gate" min="0" max="0.4" step="0.05" value="' + pressGate + '">' +
           '<span class="muted" id="pp-gate-v">' + pressGate.toFixed(2) + '</span>' +
           '<span class="seg-label">Gain</span>' +
           '<input type="range" class="mini" id="pp-gain" min="0.5" max="1.5" step="0.1" value="' + pressGain + '">' +
-          '<span class="muted" id="pp-gain-v">' + pressGain.toFixed(1) + '</span>';
+          '<span class="muted" id="pp-gain-v">' + pressGain.toFixed(1) + '</span>' +
+          '<p class="muted pp-help">Gate: the lightest press that counts. Higher = faint touches are ignored, so lines start clean.<br>' +
+          'Gain: how fast line width grows with pressure. Higher = thicker lines with less press.<br>' +
+          'Ramp: Soft reaches full width sooner; Firm needs a harder press.<br>' +
+          'Smooth and Stabilizer run 0–10: 0 is off, 10 is the strongest.</p>';
         bindThickColor(box);
         bindSeg(box, 'pressure', function (v) {
           pressureOn = v === 'on'; ws().settings.sketchPressure = pressureOn; MPStore.touch();
         });
-        bindSeg(box, 'smooth', function (v) {
-          smoothLevel = parseInt(v, 10) || 0; ws().settings.sketchSmooth = smoothLevel; MPStore.touch();
+        var bindScale = function (id, apply, save) {
+          var rg = $('#' + id, box), nm = $('#' + id + '-n', box);
+          var set = function (v, from) {
+            v = Math.min(10, Math.max(0, Math.round(v) || 0));
+            apply(v);
+            if (from !== rg) rg.value = v;
+            if (from !== nm) nm.value = v;
+          };
+          rg.addEventListener('input', function () { set(parseFloat(rg.value), rg); });
+          rg.addEventListener('change', function () { set(parseFloat(rg.value), rg); save(); });
+          nm.addEventListener('input', function () { set(parseFloat(nm.value), nm); });
+          nm.addEventListener('change', function () { set(parseFloat(nm.value), nm); save(); });
+        };
+        bindScale('pp-smooth', function (v) { smoothLevel = v; }, function () {
+          ws().settings.sketchSmooth = smoothLevel; MPStore.touch();
         });
-        bindSeg(box, 'stab', function (v) {
-          stabLevel = parseInt(v, 10) || 0; ws().settings.sketchStab = stabLevel; MPStore.touch();
+        bindScale('pp-stab', function (v) { stabLevel = v; }, function () {
+          ws().settings.sketchStab = stabLevel; MPStore.touch();
         });
         bindSeg(box, 'ramp', function (v) {
           pressRamp = v; ws().settings.sketchRamp = v; MPStore.touch();
@@ -3033,6 +3234,94 @@
       var unit = r.width / W;
       return { x: (cx - r.left) / unit, y: (cy - r.top) / unit };
     }
+    /* ---- pen pipeline + inertia: one shared rAF loop ----
+       While a stroke is live, pointermove only feeds samples and asks
+       for a frame; the frame composites the live stroke (plus its
+       predicted tail) over a snapshot of the rest of the scene, so the
+       grid, other layers and the title block are not repainted per pen
+       sample. The same loop drives the two-finger inertia glide. */
+    function scheduleFrame() {
+      if (rafId != null) return;
+      rafId = requestAnimationFrame(frameStep);
+    }
+    function frameStep() {
+      rafId = null;
+      if (glide) stepGlide();
+      if (drawing) paintLive();
+      if (glide) scheduleFrame();
+    }
+    function cancelGlide() { glide = null; pendingGlide = null; }
+    function stepGlide() {
+      view.tx += glide.vx; view.ty += glide.vy;
+      glide.vx *= INERTIA_DECAY; glide.vy *= INERTIA_DECAY;
+      if (Math.sqrt(glide.vx * glide.vx + glide.vy * glide.vy) < 0.02) glide = null;
+      paint();
+    }
+    function snapshotBase() {
+      // Render the scene without the live stroke and copy it aside.
+      var lay = activeLayer();
+      var idx = lay.items.indexOf(drawing);
+      if (idx >= 0) lay.items.splice(idx, 1);
+      paint();
+      if (idx >= 0) lay.items.splice(idx, 0, drawing);
+      if (!baseCanvas) baseCanvas = document.createElement('canvas');
+      baseCanvas.width = canvas.width; baseCanvas.height = canvas.height;
+      var bctx = baseCanvas.getContext('2d');
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
+      bctx.drawImage(canvas, 0, 0);
+    }
+    function paintLive() {
+      if (!drawing) return;
+      if (!baseCanvas || baseCanvas.width !== canvas.width || baseCanvas.height !== canvas.height) {
+        snapshotBase();
+      }
+      var unit = canvas.width / W;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(baseCanvas, 0, 0);
+      var vcos = Math.cos(view.rot), vsin = Math.sin(view.rot);
+      ctx.setTransform(unit * view.z * vcos, unit * view.z * vsin,
+        -unit * view.z * vsin, unit * view.z * vcos, unit * view.tx, unit * view.ty);
+      drawItem(ctx, drawing);
+      if (predictedPts.length && drawing.points.length) {
+        // Predicted tail: drawn at reduced alpha, replaced by real
+        // points as they arrive, and never written into the stroke.
+        ctx.save();
+        ctx.globalAlpha = 0.45;
+        drawItem(ctx, {
+          kind: 'stroke', tool: drawing.tool, color: drawing.color,
+          width: drawing.width, smooth: 0,
+          points: [drawing.points[drawing.points.length - 1]].concat(predictedPts)
+        });
+        ctx.restore();
+      }
+    }
+    function beginLiveStroke() {
+      predictedPts = [];
+      snapshotBase();
+      scheduleFrame();
+    }
+    function endLiveStroke() {
+      predictedPts = [];
+      baseCanvas = null;
+    }
+    /* Feed one pointer sample (a coalesced event, or the move event
+       itself) into the live stroke: stabilizer anchor first, then the
+       minimum-move threshold, with the sample's own pressure factor. */
+    function feedPoint(e) {
+      var p = toWorld(e);
+      var last = drawing.points[drawing.points.length - 1];
+      var px = p.x, py = p.y;
+      if (drawing.anchor) {
+        var an = drawing.anchor, adx = px - an.x, ady = py - an.y;
+        var ad = Math.sqrt(adx * adx + ady * ady), alen = stabLevel * 4;
+        if (ad > alen) { an.x = px - adx / ad * alen; an.y = py - ady / ad * alen; }
+        px = an.x; py = an.y;
+      }
+      if (Math.abs(px - last[0]) + Math.abs(py - last[1]) > 1.2) {
+        drawing.points.push([px, py, pressFactor(e)]);
+      }
+    }
     function sizedShape(x, y, w, h) {
       // Apply the prefilled size (mm) if one was entered.
       if (sizeVal !== '' && !isNaN(parseFloat(sizeVal))) {
@@ -3097,6 +3386,7 @@
           if (i >= 0) lay.items.splice(i, 1);
         });
         drawing = null;
+        endLiveStroke();
       }
       dragStart = null; moveOff = null; rotating = null; resizing = null; panning = null;
       paint();
@@ -3108,6 +3398,8 @@
     }
     function startGesture() {
       cancelInProgress();
+      cancelGlide();
+      gestureVel = [];
       var pts = gesturePoints();
       var mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
       gesture = {
@@ -3141,17 +3433,43 @@
       var gx = gesture.w.x * view.z, gy = gesture.w.y * view.z;
       view.tx = mid.x - (gx * cos - gy * sin);
       view.ty = mid.y - (gx * sin + gy * cos);
+      // Sample the pan velocity (midpoint, unit space) for inertia.
+      gestureVel.push({ t: performance.now(), x: mid.x, y: mid.y });
+      if (gestureVel.length > 8) gestureVel.shift();
       paint(); updateRotChip();
     }
     function endGesture() {
       gesture = null;
       gestureBlock = true; // the remaining finger must not resume drawing
+      // Inertia: turn the recent pan velocity into a glide that starts
+      // when the last finger lifts (see pointerup). Pan only — the zoom
+      // and twist components are discarded.
+      pendingGlide = null;
+      if (inertiaOn && gestureVel.length >= 2) {
+        var last = gestureVel[gestureVel.length - 1], old = gestureVel[0];
+        for (var gi = gestureVel.length - 1; gi >= 0; gi--) {
+          if (last.t - gestureVel[gi].t <= 110) old = gestureVel[gi]; else break;
+        }
+        var dt = last.t - old.t;
+        if (dt >= 24) {
+          var vx = (last.x - old.x) / dt * 16.7, vy = (last.y - old.y) / dt * 16.7;
+          if (Math.sqrt(vx * vx + vy * vy) > 0.25) pendingGlide = { vx: vx, vy: vy };
+        }
+      }
+      gestureVel = [];
       chipUntil = Date.now() + 1600;
       if (chipTimer) clearTimeout(chipTimer);
       chipTimer = setTimeout(function () { chipTimer = null; updateRotChip(); }, 1650);
       updateRotChip();
     }
     canvas.addEventListener('pointerdown', function (e) {
+      cancelGlide(); // any press on the canvas stops an inertia glide cold
+      // Palm rejection: while the pen is down, touch contacts (a resting
+      // palm, a stray finger) are not input — they must not draw, pan,
+      // erase, or start a gesture. Two-finger gestures only ever begin
+      // when no pen is down.
+      if (e.pointerType === 'pen') penDownId = e.pointerId;
+      else if (e.pointerType === 'touch' && penDownId != null) return;
       if (e.pointerType === 'touch') {
         touchPtrs[e.pointerId] = { x: e.clientX, y: e.clientY };
         var n = Object.keys(touchPtrs).length;
@@ -3166,8 +3484,9 @@
       if (tool === 'pen' || tool === 'highlight') {
         if (lay.locked) { toast('Layer is locked.'); return; }
         pushUndo();
-        drawing = { kind: 'stroke', tool: tool === 'highlight' ? 'highlight' : 'pen', color: color, width: thickness, smooth: smoothLevel, anchor: stabLevel ? { x: p.x, y: p.y } : null, points: [[p.x, p.y, pressFactor(e)]] };
+        drawing = { kind: 'stroke', tool: tool === 'highlight' ? 'highlight' : 'pen', color: color, width: thickness, smooth: smoothLevel, anchor: stabLevel > 0 ? { x: p.x, y: p.y } : null, points: [[p.x, p.y, pressFactor(e)]] };
         lay.items.push(drawing);
+        beginLiveStroke();
       } else if (tool === 'eraser') {
         if (lay.locked) return;
         pushUndo(); eraseAt(lay, p);
@@ -3232,6 +3551,10 @@
       }
     });
     canvas.addEventListener('pointermove', function (e) {
+      // Palm rejection (move side): while the pen is down, touch moves
+      // are ignored wholesale — they were never registered as gesture
+      // fingers, and they must not feed the stroke or the eraser.
+      if (e.pointerType === 'touch' && penDownId != null) return;
       if (e.pointerType === 'touch' && touchPtrs[e.pointerId]) {
         touchPtrs[e.pointerId] = { x: e.clientX, y: e.clientY };
         if (gesture) { gestureMove(); return; }
@@ -3277,18 +3600,24 @@
         return;
       }
       if (drawing) {
-        var last = drawing.points[drawing.points.length - 1];
-        var px = p.x, py = p.y;
-        if (drawing.anchor) {
-          var an = drawing.anchor, adx = px - an.x, ady = py - an.y;
-          var ad = Math.sqrt(adx * adx + ady * ady), alen = STAB_LEN[stabLevel] || 10;
-          if (ad > alen) { an.x = px - adx / ad * alen; an.y = py - ady / ad * alen; }
-          px = an.x; py = an.y;
+        // Pen pipeline: feed EVERY sample the browser batched into this
+        // event (getCoalescedEvents), not just the latest, and keep the
+        // predicted samples as a display-only tail. Repainting is left
+        // to the rAF loop (paintLive) — no full-canvas paint per event.
+        var evs = [e];
+        if (e.getCoalescedEvents) {
+          var ce = e.getCoalescedEvents();
+          if (ce && ce.length) evs = ce;
         }
-        if (Math.abs(px - last[0]) + Math.abs(py - last[1]) > 1.2) {
-          drawing.points.push([px, py, pressFactor(e)]);
-          paint();
+        for (var ei = 0; ei < evs.length; ei++) feedPoint(evs[ei]);
+        if (e.getPredictedEvents) {
+          var pe = e.getPredictedEvents() || [];
+          predictedPts = pe.map(function (ev) {
+            var wp = toWorld(ev);
+            return [wp.x, wp.y, pressFactor(ev)];
+          });
         }
+        scheduleFrame();
       } else if (dragStart && (tool === 'shape' || tool === 'dim')) {
         paint();
         var c = ctx;
@@ -3325,11 +3654,16 @@
       if (hoverP) { hoverP = null; if (tool === 'eraser') paint(); }
     });
     canvas.addEventListener('pointerup', function (e) {
+      if (e.pointerType === 'pen' && penDownId === e.pointerId) penDownId = null;
       if (e.pointerType === 'touch') {
         var wasGesture = !!gesture || gestureBlock;
         delete touchPtrs[e.pointerId];
         if (gesture && Object.keys(touchPtrs).length < 2) endGesture();
-        if (!Object.keys(touchPtrs).length) gestureBlock = false;
+        if (!Object.keys(touchPtrs).length) {
+          gestureBlock = false;
+          // Last finger up: hand the gesture's pan velocity to the glide.
+          if (pendingGlide) { glide = pendingGlide; pendingGlide = null; scheduleFrame(); }
+        }
         if (wasGesture) return; // this finger was gesturing, not drawing
       }
       var p = toWorld(e);
@@ -3344,7 +3678,9 @@
           }
         }
         delete drawing.anchor;
-        drawing = null; changed(); return;
+        drawing = null;
+        endLiveStroke(); // predicted tail dies with the stroke; full repaint commits it
+        changed(); return;
       }
       if (dragStart && tool === 'shape') {
         var lay = activeLayer();
@@ -3388,6 +3724,7 @@
       if (moveOff) { moveOff = null; touchEl(el); }
     });
     canvas.addEventListener('pointercancel', function (e) {
+      if (e && e.pointerType === 'pen' && penDownId === e.pointerId) penDownId = null;
       if (e && e.pointerType === 'touch' && touchPtrs[e.pointerId]) {
         var wasGesture = !!gesture || gestureBlock;
         delete touchPtrs[e.pointerId];
@@ -3398,7 +3735,7 @@
       // An interrupted gesture must not leave a preview painted or a
       // half-finished stroke dangling.
       panning = null; moveOff = null; rotating = null; resizing = null;
-      if (drawing) { delete drawing.anchor; drawing = null; changed(); return; }
+      if (drawing) { delete drawing.anchor; drawing = null; endLiveStroke(); changed(); return; }
       if (dragStart) { dragStart = null; paint(); }
     });
     function segDist(px, py, ax, ay, bx, by) {
@@ -3603,9 +3940,10 @@
       data.layers = JSON.parse(redoStack.pop());
       selected = null; changed();
     });
-    $('#sk-zin', main).addEventListener('click', function () { view.z = Math.min(3, view.z * 1.2); paint(); });
-    $('#sk-zout', main).addEventListener('click', function () { view.z = Math.max(0.2, view.z / 1.2); paint(); });
+    $('#sk-zin', main).addEventListener('click', function () { cancelGlide(); view.z = Math.min(3, view.z * 1.2); paint(); });
+    $('#sk-zout', main).addEventListener('click', function () { cancelGlide(); view.z = Math.max(0.2, view.z / 1.2); paint(); });
     $('#sk-zfit', main).addEventListener('click', function () {
+      cancelGlide();
       view = { z: 1, tx: 0, ty: 0, rot: 0 };
       chipUntil = 0; updateRotChip(); paint();
     });
@@ -3622,11 +3960,21 @@
       e.target.value = data.unitMm;
       touchEl(el); paint();
     });
-    $('#sk-template', main).addEventListener('change', function (e) { data.template = e.target.value; changed(); });
-    $('#sk-scale', main).addEventListener('change', function (e) { data.scaleMode = e.target.value; changed(); });
-    $('#sk-scaletxt', main).addEventListener('change', function (e) {
-      data.titleBlock.scale = e.target.value; if (e.target.value) data.scaleMode = 'SCALE'; changed();
+    $('#sk-inertia', main).addEventListener('change', function (e) {
+      inertiaOn = e.target.checked;
+      ws().settings.gestureInertia = inertiaOn;
+      MPStore.touch();
+      if (!inertiaOn) cancelGlide();
     });
+    (function () {
+      var col = $('#sk-settings', main), tgl = $('#sk-settoggle', main);
+      tgl.addEventListener('click', function () {
+        var hidden = col.classList.toggle('collapsed');
+        tgl.textContent = hidden ? '‹' : '›';
+        paint(); // the canvas box changed size — refit now, not on the next event
+      });
+    })();
+    $('#sk-template', main).addEventListener('change', function (e) { data.template = e.target.value; changed(); });
     $('#sk-export', main).addEventListener('click', function () {
       var off = document.createElement('canvas');
       off.width = W * 2; off.height = H * 2;
@@ -3652,18 +4000,13 @@
         var home = el.home === 'idea' ? 'Idea' : ((ws().projects[el.home] || {}).name || 'Project');
         fitFont(c2, home + ' — ' + (data.titleBlock.sheet || el.title), 292, 13, '700');
         c2.fillText(home + ' — ' + (data.titleBlock.sheet || el.title), bx + 8, by + 21);
-        fitFont(c2, 'Scale: ' + (data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1')) +
-          '   Rev: ' + (data.titleBlock.rev || el.version) + '   ' + new Date().toLocaleDateString(), 292, 12, '');
-        c2.fillText('Scale: ' + (data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1')) +
-          '   Rev: ' + (data.titleBlock.rev || el.version) + '   ' + new Date().toLocaleDateString(), bx + 8, by + 55);
-        if (data.scaleMode === 'NTS') { c2.font = '800 17px system-ui'; c2.strokeRect(8, 8, 168, 30); c2.fillText('NOT TO SCALE', 18, 30); }
+        fitFont(c2, 'Rev: ' + (data.titleBlock.rev || el.version) + '   ' + new Date().toLocaleDateString(), 292, 12, '');
+        c2.fillText('Rev: ' + (data.titleBlock.rev || el.version) + '   ' + new Date().toLocaleDateString(), bx + 8, by + 55);
         c2.restore();
       })();
       var img = off.toDataURL('image/png');
       var m = openModal('Export preview',
-        '<p class="muted">Preview at the declared scale (' +
-        (data.scaleMode === 'NTS' ? 'NOT TO SCALE' : esc(data.titleBlock.scale || '1:1')) +
-        ') with the title block. Browsers cannot guarantee true scale on paper — check the printed sheet against a ruler.</p>' +
+        '<p class="muted">Preview of the sheet with its title block. Browsers cannot guarantee true size on paper — check the printed sheet against a ruler.</p>' +
         '<div id="print-area"><img src="' + img + '" style="width:100%;border:1px solid var(--line)"></div>',
         [{ label: 'Close' }, { label: 'Print / Save as PDF', cls: 'primary', onClick: function () { window.print(); return false; } }]);
     });
@@ -3689,10 +4032,82 @@
       window.removeEventListener('resize', onResize);
       document.removeEventListener('paste', onPaste);
       if (chipTimer) { clearTimeout(chipTimer); chipTimer = null; }
+      if (rafId != null) { cancelAnimationFrame(rafId); rafId = null; }
+      glide = null; pendingGlide = null; penDownId = null;
       if (ro) ro.disconnect();
     };
     draw();
   };
+
+  /* ---------------- service worker + update banner ----------------
+     The worker no longer skips waiting on install, so when an update is
+     downloaded it sits in the "waiting" state. We surface that with a
+     small banner; Reload posts SKIP_WAITING to the waiting worker and
+     the page reloads once the new worker takes control. The banner only
+     appears when a controller already exists — never on first install. */
+  var swRegistration = null;
+  function showUpdateBanner() {
+    if ($('#update-banner')) return;
+    var bar = document.createElement('div');
+    bar.id = 'update-banner';
+    bar.innerHTML = '<span>A new version of Maker Place is ready.</span>' +
+      '<button class="small primary" id="ub-reload">Reload</button>' +
+      '<button class="small" id="ub-dismiss" title="Dismiss">×</button>';
+    document.body.appendChild(bar);
+    $('#ub-dismiss', bar).addEventListener('click', function () { bar.remove(); });
+    $('#ub-reload', bar).addEventListener('click', function () {
+      var w = swRegistration && swRegistration.waiting;
+      if (w) {
+        updateReloadArmed = true;
+        w.postMessage({ type: 'SKIP_WAITING' });
+        // If controllerchange somehow doesn't follow, fall back to a
+        // plain reload after a moment (the new worker will be active).
+        setTimeout(function () { window.location.reload(); }, 1500);
+      } else window.location.reload();
+    });
+  }
+  var updateReloadArmed = false;
+  function watchForUpdates() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (updateReloadArmed) window.location.reload();
+    });
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').then(function (reg) {
+        swRegistration = reg;
+        if (reg.waiting && navigator.serviceWorker.controller) showUpdateBanner();
+        reg.addEventListener('updatefound', function () {
+          var nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', function () {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) showUpdateBanner();
+          });
+        });
+        var check = function () { reg.update().catch(function () {}); };
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible') check();
+        });
+        window.addEventListener('focus', check);
+      }).catch(function () {});
+    });
+  }
+
+  /* Queue #3 pen-scale migration (items 4 + 5): settings used to store
+     Smooth as 0–3 passes and Stabilizer as 0–2 lengths. Both are 0–10
+     now. Runs once, guarded by a flag on the settings object. Per-stroke
+     smooth values are migrated lazily when a sketch is opened (the
+     sketch data carries its own _smoothV2 flag). */
+  function migratePenScales() {
+    var st = ws().settings;
+    if (st._penScaleV2) return;
+    var sm = [0, 3, 6, 10], sb = [0, 4, 10];
+    var sOld = parseInt(st.sketchSmooth, 10);
+    var tOld = parseInt(st.sketchStab, 10);
+    st.sketchSmooth = sm[Math.min(3, Math.max(0, isNaN(sOld) ? 0 : sOld))];
+    st.sketchStab = sb[Math.min(2, Math.max(0, isNaN(tOld) ? 0 : tOld))];
+    st._penScaleV2 = 1;
+    MPStore.touch();
+  }
 
   /* ---------------- boot ---------------- */
   function renderAll() {
@@ -3725,7 +4140,10 @@
   });
   $('#tab-reopen').addEventListener('click', reopenClosed);
 
+  watchForUpdates();
+
   MPStore.init().then(function () {
+    migratePenScales();
     var w = ws();
     var isEmpty = !Object.keys(w.elements).length && !w.projectOrder.length;
     if (isEmpty) {

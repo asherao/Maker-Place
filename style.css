@@ -87,53 +87,43 @@ a { color: var(--accent); }
 }
 #statusline .conflict { color: var(--warn); font-weight: 600; }
 
-/* Workbench layout is a grid; the rail position (Settings) picks the
-   template. Hidden panel/inspector collapse their auto track to zero. */
+/* Workbench layout is a grid; the rail position (Settings: left/right)
+   and the inspector side pick the template. The rail and its open panel
+   are ALWAYS adjacent; the inspector sits at the far edge of the main
+   content on its chosen side, never between the panel and the content:
+     rail L, insp R: rail panel main insp
+     rail L, insp L: insp rail panel main
+     rail R, insp R: main panel rail insp
+     rail R, insp L: insp main panel rail
+   Hidden panel/inspector collapse their auto track to zero. */
 #workbench {
   display: grid; flex: 1; min-height: 0;
   grid-template-columns: auto auto minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr);
   grid-template-areas: "rail panel main insp";
 }
-#workbench.insp-left { grid-template-areas: "rail insp panel main"; }
+#workbench.insp-left {
+  grid-template-columns: auto auto auto minmax(0, 1fr);
+  grid-template-areas: "insp rail panel main";
+}
 #workbench.rail-right {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  grid-template-areas: "insp main panel rail";
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-areas: "main panel rail insp";
 }
 #workbench.rail-right.insp-left {
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  grid-template-areas: "main panel insp rail";
-}
-#workbench.rail-top {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(0, 1fr);
-  grid-template-areas: "rail" "panel" "insp" "main";
-}
-#workbench.rail-bottom {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto auto auto;
-  grid-template-areas: "main" "insp" "panel" "rail";
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "insp main panel rail";
 }
 #workbench > #rail { grid-area: rail; }
 #workbench > #panel { grid-area: panel; }
 #workbench > #main { grid-area: main; }
 #workbench > #inspector { grid-area: insp; }
 #workbench.insp-left > #inspector { border-left: none; border-right: 1px solid var(--line); }
-#workbench.rail-right > #inspector { border-left: none; border-right: 1px solid var(--line); }
-#workbench.rail-right.insp-left > #inspector { border-left: 1px solid var(--line); border-right: none; }
 #rail {
   width: var(--rail-w); background: var(--surface); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; align-items: stretch; padding: 0.4rem 0.3rem; gap: 0.3rem;
 }
 #workbench.rail-right > #rail { border-right: none; border-left: 1px solid var(--line); }
-#workbench.rail-top > #rail, #workbench.rail-bottom > #rail {
-  width: auto; height: var(--rail-w); flex-direction: row; align-items: center;
-}
-#workbench.rail-top > #rail { border-right: none; border-bottom: 1px solid var(--line); }
-#workbench.rail-bottom > #rail { border-right: none; border-top: 1px solid var(--line); }
-#workbench.rail-top > #rail button, #workbench.rail-bottom > #rail button {
-  flex-direction: row; gap: 0.35rem; padding: 0.4rem 0.6rem; font-size: 0.85em;
-}
 #rail button {
   display: flex; flex-direction: column; align-items: center; gap: 0.1rem;
   padding: 0.5rem 0.1rem; font-size: 0.72em; background: none; border: 1px solid transparent;
@@ -153,35 +143,6 @@ a { color: var(--accent); }
 /* Rail on the right: the panel's free edge (and its resize handle) flips. */
 #workbench.rail-right > #panel { border-right: none; border-left: 1px solid var(--line); }
 #workbench.rail-right > #panel .panel-resize { right: auto; left: 0; }
-/* Rail on top/bottom: the panel is a horizontal strip; --panel-w is its
-   height, contents lay out in a row and scroll left-to-right. */
-#panel.panel-h {
-  width: auto; height: var(--panel-w); overflow-x: auto; overflow-y: hidden;
-  border-right: none; display: flex; flex-direction: row; gap: 0.8rem; align-items: flex-start;
-}
-#workbench.rail-top > #panel { border-bottom: 1px solid var(--line); }
-#workbench.rail-bottom > #panel { border-top: 1px solid var(--line); }
-#panel.panel-h > * { flex: none; }
-#panel.panel-h > h2 { margin-top: 0.4rem; }
-#panel.panel-h button.primary { width: auto !important; }
-#panel.panel-h input[type="search"], #panel.panel-h input[type="url"] { width: 180px !important; }
-#panel.panel-h #proj-list, #panel.panel-h #idea-list, #panel.panel-h #trash-list,
-#panel.panel-h #br-dests, #panel.panel-h #br-notes {
-  display: flex; flex-direction: row; gap: 0.5rem; align-items: flex-start;
-}
-#panel.panel-h .list-item { width: 230px; margin-bottom: 0; }
-#panel.panel-h .card { margin-bottom: 0; }
-#panel.panel-h .browser-frame { width: 380px; height: 200px; }
-#panel.panel-h .panel-resize {
-  top: auto; bottom: 0; left: 0; right: 0; width: auto; height: 9px; cursor: ns-resize;
-}
-#workbench.rail-bottom > #panel .panel-resize { bottom: auto; top: 0; }
-/* Inspector as a row (rail top/bottom): full width, capped height. */
-#workbench.rail-top > #inspector, #workbench.rail-bottom > #inspector {
-  width: auto; max-height: 38dvh; border-left: none;
-}
-#workbench.rail-top > #inspector { border-bottom: 1px solid var(--line); }
-#workbench.rail-bottom > #inspector { border-top: 1px solid var(--line); }
 #panel h2, #inspector h2 { font-size: 1em; margin: 0.2rem 0 0.6rem; }
 #main { flex: 1; overflow: auto; padding: 0.9rem; min-width: 0; }
 #inspector {
@@ -311,6 +272,13 @@ html[data-theme="eink"] .modal-back { background: rgba(255,255,255,0.7); }
   background: var(--surface2); border: 1px solid var(--accent); color: var(--text);
   padding: 0.5rem 0.9rem; border-radius: var(--radius); z-index: 90; max-width: 90vw;
 }
+/* update-ready banner: a new service worker is installed and waiting */
+#update-banner {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 3.4rem; z-index: 95;
+  display: flex; align-items: center; gap: 0.6rem; max-width: 92vw;
+  background: var(--surface); color: var(--text); border: 1px solid var(--accent);
+  border-radius: var(--radius); padding: 0.55rem 0.8rem; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
 #search-root:empty { display: none; }
 .search-back { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 70; display: flex; justify-content: center; padding-top: 8vh; }
 .search-box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; width: min(560px, 92vw); max-height: 70dvh; overflow: auto; padding: 0.8rem; height: fit-content; }
@@ -318,10 +286,38 @@ html[data-theme="eink"] .modal-back { background: rgba(255,255,255,0.7); }
 /* sketch */
 .sketch-wrap { display: flex; flex-direction: column; gap: 0.5rem; }
 .sketch-body { display: flex; gap: 0.5rem; align-items: stretch; min-width: 0; }
-.sketch-body.tools-right { flex-direction: row-reverse; }
+/* Order-based layout: [tools | canvas | settings | toggle] normally;
+   with the tools on the right the canvas keeps the settings column on
+   its right and the tool bar moves to the far edge. */
+.sketch-tools-v { order: 0; }
+.sketch-main { order: 1; }
+.sketch-settings { order: 2; }
+#sk-settoggle { order: 3; }
+.sketch-body.tools-right .sketch-main { order: 0; }
+.sketch-body.tools-right .sketch-settings { order: 1; }
+.sketch-body.tools-right #sk-settoggle { order: 2; }
+.sketch-body.tools-right .sketch-tools-v { order: 3; }
 .sketch-tools-v {
   display: flex; flex-direction: column; gap: 0.3rem; flex: none; width: 86px;
 }
+/* Tool settings column: the active tool's options (the reveals), the
+   selection bar, and the canvas/layer controls. Collapsible via the
+   thin strip beside it; the canvas refits through the ResizeObserver. */
+.sketch-settings {
+  flex: none; width: 234px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.8rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.55rem;
+}
+.sketch-settings.collapsed { display: none; }
+.sk-set-block > strong { display: block; margin-bottom: 0.35rem; }
+.sketch-settings .toolbar { flex-direction: column; align-items: stretch; gap: 0.45rem; margin-bottom: 0; }
+.sketch-settings .seg { flex-wrap: wrap; }
+.sketch-settings .row { flex-wrap: wrap; }
+#sk-settoggle {
+  flex: none; width: 16px; padding: 0; font-size: 1em; line-height: 1;
+  background: var(--surface2); border: 1px solid var(--line); border-radius: 6px; color: var(--muted);
+}
+input[type="number"].pp-num { width: 58px; }
+.pp-help { font-size: 0.85em; line-height: 1.5; margin: 0.2rem 0 0; }
 .sketch-tools-v button { width: 100%; text-align: center; padding: 0.45rem 0.2rem; font-size: 0.85em; }
 .sketch-main { flex: 1; min-width: 0; display: flex; }
 .sketch-canvas-box {
@@ -375,10 +371,6 @@ html[data-theme="eink"] .tok-num { font-weight: 700; }
 @media (max-width: 760px) {
   :root { --panel-w: 100%; --insp-w: 100%; }
   #workbench { display: flex; flex-direction: column; }
-  #panel.panel-h { flex-direction: column; overflow-y: auto; overflow-x: hidden; height: auto; }
-  #panel.panel-h #proj-list, #panel.panel-h #idea-list, #panel.panel-h #trash-list,
-  #panel.panel-h #br-dests, #panel.panel-h #br-notes { flex-direction: column; }
-  #panel.panel-h .list-item { width: 100%; }
   .float-win {
     left: 2vw !important; top: 5dvh !important; width: 96vw !important; height: 84dvh !important;
   }
@@ -399,4 +391,8 @@ html[data-theme="eink"] .tok-num { font-weight: 700; }
   .sketch-tools-v { flex-direction: row; width: auto; overflow-x: auto; }
   .sketch-tools-v button { width: auto; flex: none; padding: 0.4rem 0.6rem; }
   .sketch-canvas-box { height: 54dvh; min-height: 260px; }
+  /* On phones the tool settings column becomes a block under the canvas
+     (a bottom sheet row), always visible; the collapse strip goes away. */
+  .sketch-settings, .sketch-settings.collapsed { width: auto; display: flex; }
+  #sk-settoggle { display: none; }
 }
