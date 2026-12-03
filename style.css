@@ -78,8 +78,7 @@ a { color: var(--accent); }
   flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .tab .badge { font-size: 0.72em; border: 1px solid currentColor; border-radius: 999px; padding: 0 0.4rem; opacity: 0.85; flex: none; }
-.tab .x, .tab .pin { border: none; background: none; padding: 0 0.15rem; color: inherit; font-size: 1em; flex: none; }
-.tab .pin.on { font-weight: 900; }
+.tab .x { border: none; background: none; padding: 0 0.15rem; color: inherit; font-size: 1em; flex: none; }
 .icon-btn { padding: 0.3rem 0.55rem; font-size: 1.05em; line-height: 1; }
 #statusline {
   padding: 0.22rem 0.7rem; font-size: 0.82em; color: var(--muted);
@@ -88,17 +87,52 @@ a { color: var(--accent); }
 }
 #statusline .conflict { color: var(--warn); font-weight: 600; }
 
-#workbench { display: flex; flex: 1; min-height: 0; }
-#workbench > #rail { order: 0; }
-#workbench > #panel { order: 1; }
-#workbench > #main { order: 2; }
-#workbench > #inspector { order: 3; }
-#workbench.insp-left > #inspector { order: 1; border-left: none; border-right: 1px solid var(--line); }
-#workbench.insp-left > #panel { order: 2; }
-#workbench.insp-left > #main { order: 3; }
+/* Workbench layout is a grid; the rail position (Settings) picks the
+   template. Hidden panel/inspector collapse their auto track to zero. */
+#workbench {
+  display: grid; flex: 1; min-height: 0;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "rail panel main insp";
+}
+#workbench.insp-left { grid-template-areas: "rail insp panel main"; }
+#workbench.rail-right {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "insp main panel rail";
+}
+#workbench.rail-right.insp-left {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-areas: "main panel insp rail";
+}
+#workbench.rail-top {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-areas: "rail" "panel" "insp" "main";
+}
+#workbench.rail-bottom {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto auto;
+  grid-template-areas: "main" "insp" "panel" "rail";
+}
+#workbench > #rail { grid-area: rail; }
+#workbench > #panel { grid-area: panel; }
+#workbench > #main { grid-area: main; }
+#workbench > #inspector { grid-area: insp; }
+#workbench.insp-left > #inspector { border-left: none; border-right: 1px solid var(--line); }
+#workbench.rail-right > #inspector { border-left: none; border-right: 1px solid var(--line); }
+#workbench.rail-right.insp-left > #inspector { border-left: 1px solid var(--line); border-right: none; }
 #rail {
   width: var(--rail-w); background: var(--surface); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; align-items: stretch; padding: 0.4rem 0.3rem; gap: 0.3rem;
+}
+#workbench.rail-right > #rail { border-right: none; border-left: 1px solid var(--line); }
+#workbench.rail-top > #rail, #workbench.rail-bottom > #rail {
+  width: auto; height: var(--rail-w); flex-direction: row; align-items: center;
+}
+#workbench.rail-top > #rail { border-right: none; border-bottom: 1px solid var(--line); }
+#workbench.rail-bottom > #rail { border-right: none; border-top: 1px solid var(--line); }
+#workbench.rail-top > #rail button, #workbench.rail-bottom > #rail button {
+  flex-direction: row; gap: 0.35rem; padding: 0.4rem 0.6rem; font-size: 0.85em;
 }
 #rail button {
   display: flex; flex-direction: column; align-items: center; gap: 0.1rem;
@@ -116,6 +150,38 @@ a { color: var(--accent); }
   touch-action: none; z-index: 5;
 }
 .panel-resize:hover, .panel-resize.dragging { background: var(--accent); opacity: 0.45; }
+/* Rail on the right: the panel's free edge (and its resize handle) flips. */
+#workbench.rail-right > #panel { border-right: none; border-left: 1px solid var(--line); }
+#workbench.rail-right > #panel .panel-resize { right: auto; left: 0; }
+/* Rail on top/bottom: the panel is a horizontal strip; --panel-w is its
+   height, contents lay out in a row and scroll left-to-right. */
+#panel.panel-h {
+  width: auto; height: var(--panel-w); overflow-x: auto; overflow-y: hidden;
+  border-right: none; display: flex; flex-direction: row; gap: 0.8rem; align-items: flex-start;
+}
+#workbench.rail-top > #panel { border-bottom: 1px solid var(--line); }
+#workbench.rail-bottom > #panel { border-top: 1px solid var(--line); }
+#panel.panel-h > * { flex: none; }
+#panel.panel-h > h2 { margin-top: 0.4rem; }
+#panel.panel-h button.primary { width: auto !important; }
+#panel.panel-h input[type="search"], #panel.panel-h input[type="url"] { width: 180px !important; }
+#panel.panel-h #proj-list, #panel.panel-h #idea-list, #panel.panel-h #trash-list,
+#panel.panel-h #br-dests, #panel.panel-h #br-notes {
+  display: flex; flex-direction: row; gap: 0.5rem; align-items: flex-start;
+}
+#panel.panel-h .list-item { width: 230px; margin-bottom: 0; }
+#panel.panel-h .card { margin-bottom: 0; }
+#panel.panel-h .browser-frame { width: 380px; height: 200px; }
+#panel.panel-h .panel-resize {
+  top: auto; bottom: 0; left: 0; right: 0; width: auto; height: 9px; cursor: ns-resize;
+}
+#workbench.rail-bottom > #panel .panel-resize { bottom: auto; top: 0; }
+/* Inspector as a row (rail top/bottom): full width, capped height. */
+#workbench.rail-top > #inspector, #workbench.rail-bottom > #inspector {
+  width: auto; max-height: 38dvh; border-left: none;
+}
+#workbench.rail-top > #inspector { border-bottom: 1px solid var(--line); }
+#workbench.rail-bottom > #inspector { border-top: 1px solid var(--line); }
 #panel h2, #inspector h2 { font-size: 1em; margin: 0.2rem 0 0.6rem; }
 #main { flex: 1; overflow: auto; padding: 0.9rem; min-width: 0; }
 #inspector {
@@ -164,6 +230,69 @@ table.grid.bom td .row button { flex: none; }
 .toolbar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 0.2rem; }
 .toggle-on { background: var(--sel-bg) !important; color: var(--sel-text) !important; border-color: var(--sel-bg) !important; font-weight: 700; }
 
+/* editor header: title / status / version editable in place */
+.eh-row { margin-bottom: 0.5rem; }
+.eh-title {
+  font-size: 1.12em; font-weight: 700; background: transparent; border: 1px solid transparent;
+  padding: 0.15rem 0.4rem; width: min(340px, 42vw);
+}
+.eh-title:hover, .eh-title:focus { background: var(--surface); border-color: var(--line); }
+.eh-ver { width: 64px !important; }
+
+/* segmented toggles (pen reveal etc.) — selected state uses .toggle-on,
+   which is the filled-marker style in every theme including E Ink. */
+.seg { display: inline-flex; gap: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg button {
+  border: none; border-radius: 0; background: var(--surface); padding: 0.22rem 0.55rem; font-size: 0.85em;
+}
+.seg button + button { border-left: 1px solid var(--line); }
+.seg-label { font-size: 0.85em; color: var(--muted); }
+input[type="range"].mini { width: 90px; padding: 0; }
+
+/* calculator keypad */
+.calc-display {
+  width: 100%; text-align: right; font-size: 1.15em; padding: 0.55rem 0.7rem;
+}
+.calc-out { text-align: right; font-size: 1.35em; font-weight: 700; min-height: 1.5em; padding: 0.15rem 0.3rem 0.4rem; }
+.calc-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.4rem; }
+.calc-keys button { padding: 0.62rem 0; font-size: 1.05em; text-align: center; }
+.calc-keys button.op { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.calc-keys button.eq { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
+html[data-theme="eink"] .calc-keys button.op { color: #000; border-color: #000; }
+
+/* checklist manual reorder */
+.cl-row { transition: transform 0.18s ease; }
+.cl-drag { cursor: grab; touch-action: none; padding: 0.1rem 0.4rem; flex: none; }
+.cl-row.cl-dragging {
+  transition: none; position: relative; z-index: 3; opacity: 0.92;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+/* floating (broken-out) tool windows */
+#float-root { position: fixed; inset: 0; pointer-events: none; z-index: 40; }
+#float-root:empty { display: none; }
+.float-win {
+  position: absolute; pointer-events: auto; background: var(--surface); color: var(--text);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.38);
+  display: flex; flex-direction: column; min-width: 280px; min-height: 220px; overflow: hidden;
+}
+.float-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  padding: 0.45rem 0.6rem; background: var(--surface2); border-bottom: 1px solid var(--line);
+  cursor: move; touch-action: none; font-weight: 700; flex: none; user-select: none;
+}
+.float-head button { padding: 0.1rem 0.5rem; }
+.float-body { flex: 1; overflow: auto; padding: 0.7rem; min-height: 0; }
+.float-body h2 { font-size: 1em; margin: 0.2rem 0 0.6rem; }
+.float-resize {
+  position: absolute; right: 0; bottom: 0; width: 20px; height: 20px;
+  cursor: nwse-resize; touch-action: none; z-index: 2;
+}
+.float-resize::after {
+  content: ""; position: absolute; right: 3px; bottom: 3px; width: 9px; height: 9px;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+}
+
 /* modal */
 #modal-root:empty { display: none; }
 .modal-back {
@@ -197,9 +326,19 @@ html[data-theme="eink"] .modal-back { background: rgba(255,255,255,0.7); }
 .sketch-main { flex: 1; min-width: 0; display: flex; }
 .sketch-canvas-box {
   background: var(--canvas-bg); border: 1px solid var(--line); border-radius: var(--radius);
-  overflow: hidden; flex: 1; height: min(66dvh, 720px); min-height: 320px;
+  overflow: hidden; flex: 1; height: min(66dvh, 720px); min-height: 320px; position: relative;
 }
 canvas.sketch { display: block; width: 100%; height: 100%; touch-action: none; }
+/* View-rotation indicator chip (two-finger twist). Filled/accent while
+   snapped to a 45° step; faded when just lingering as a reminder. */
+.sk-rotchip {
+  position: absolute; top: 8px; right: 8px; z-index: 4; cursor: pointer;
+  background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: 999px; padding: 0.22rem 0.6rem; font-size: 0.85em; font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); user-select: none;
+}
+.sk-rotchip.subtle { opacity: 0.55; box-shadow: none; }
+.sk-rotchip.snapped { background: var(--sel-bg); color: var(--sel-text); border-color: var(--sel-bg); }
 .layer-row { display: flex; gap: 0.35rem; align-items: center; padding: 0.25rem 0; }
 .layer-row.active { font-weight: 700; }
 input[type="number"].narrow { width: 76px; }
@@ -235,7 +374,14 @@ html[data-theme="eink"] .tok-num { font-weight: 700; }
 /* phone layout */
 @media (max-width: 760px) {
   :root { --panel-w: 100%; --insp-w: 100%; }
-  #workbench { flex-direction: column; }
+  #workbench { display: flex; flex-direction: column; }
+  #panel.panel-h { flex-direction: column; overflow-y: auto; overflow-x: hidden; height: auto; }
+  #panel.panel-h #proj-list, #panel.panel-h #idea-list, #panel.panel-h #trash-list,
+  #panel.panel-h #br-dests, #panel.panel-h #br-notes { flex-direction: column; }
+  #panel.panel-h .list-item { width: 100%; }
+  .float-win {
+    left: 2vw !important; top: 5dvh !important; width: 96vw !important; height: 84dvh !important;
+  }
   #rail {
     order: 2; width: 100%; flex-direction: row; border-right: none; border-top: 1px solid var(--line);
     padding: 0.25rem; justify-content: space-around;

@@ -27,6 +27,11 @@
     return {
       theme: 'dark', fontSize: 100, linkHandling: 'external',
       panelWidth: 292, inspectorSide: 'right', toolsSide: 'left',
+      railPos: 'left',           // left | right | top | bottom
+      floats: {},                // tool id -> {x, y, w, h} for broken-out windows
+      sketchGate: 0,             // pen pressure gate (0–0.4)
+      sketchRamp: 'normal',      // soft | normal | firm
+      sketchGain: 1,             // pen pressure gain (0.5–1.5)
       privacy: {
         pin: null,
         browser: 'enabled',      // enabled | allowlist | disabled | disabled_pin
