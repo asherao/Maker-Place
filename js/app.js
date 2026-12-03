@@ -201,7 +201,7 @@
   function newElementData(type) {
     switch (type) {
       case 'sketch': return {
-        template: 'dots', scaleMode: 'NTS', pxPerMm: 3,
+        template: 'dots', scaleMode: 'NTS', pxPerMm: 3, unitMm: 10,
         titleBlock: { sheet: '', scale: 'NTS', rev: '' }, activeLayerId: 'lay-1',
         layers: [{ id: 'lay-1', name: 'Layer 1', visible: true, locked: false, items: [] }]
       };
@@ -379,7 +379,7 @@
       var d = document.createElement('div');
       d.className = 'tab' + (ui.activeEid === t.eid && ui.mainView.kind === 'element' ? ' active' : '');
       d.innerHTML = '<span class="type-ic">' + TYPES[el.type].icon + '</span>' +
-        '<span>' + esc(el.title) + '</span>' +
+        '<span class="tab-title" title="' + esc(el.title) + '">' + esc(el.title) + '</span>' +
         '<span class="badge">' + esc(homeLabel(el)) + '</span>' +
         '<button class="pin' + (t.pinned ? ' on' : '') + '" title="Pin tab">📌</button>' +
         '<button class="x" title="Close tab">×</button>';
@@ -446,6 +446,36 @@
     else if (ui.panel === 'calc') renderCalcPanel(p);
     else if (ui.panel === 'trash') renderTrashPanel(p);
     else if (ui.panel === 'settings') renderSettingsPanel(p);
+    if (ui.panel === 'projects' || ui.panel === 'ideas') attachPanelResize(p);
+  }
+  /* Drag handle on the Projects/Ideas panel edge: width is remembered in
+     settings and applied through the --panel-w variable, so the main area
+     (and the sketch canvas, via its ResizeObserver) adjusts live. */
+  function attachPanelResize(p) {
+    var handle = document.createElement('div');
+    handle.className = 'panel-resize';
+    handle.title = 'Drag to resize panel';
+    p.appendChild(handle);
+    handle.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      var startX = e.clientX;
+      var startW = ws().settings.panelWidth || 292;
+      var cur = startW;
+      handle.classList.add('dragging');
+      var move = function (ev) {
+        cur = Math.min(520, Math.max(220, startW + ev.clientX - startX));
+        document.documentElement.style.setProperty('--panel-w', cur + 'px');
+      };
+      var up = function () {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        handle.classList.remove('dragging');
+        ws().settings.panelWidth = cur;
+        MPStore.touch();
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    });
   }
   function elementListItem(el, opts) {
     opts = opts || {};
@@ -822,7 +852,9 @@
       '<label>Description</label><textarea id="ins-desc" rows="3">' + esc(el.description) + '</textarea>' +
       '<label>Lives in</label><div>' + esc(homeLabel(el)) + '</div>' +
       '<div class="muted" style="margin-top:0.4rem">Created ' + fmtDate(el.created) + '<br>Modified ' + fmtDate(el.modified) + '</div>' +
-      '<div class="row" style="margin-top:0.6rem"><button class="small" id="ins-open">Open</button>' +
+      '<div class="row" style="margin-top:0.6rem">' +
+      // No Open button for the element that is already open and active — it would do nothing.
+      ((ui.mainView.kind === 'element' && ui.mainView.id === el.id) ? '' : '<button class="small" id="ins-open">Open</button>') +
       (el.home === 'idea' ? '<button class="small" id="ins-launch">Launch Project from this idea</button>' : '') +
       '<button class="small" id="ins-dup">Duplicate</button>' +
       '<button class="small danger" id="ins-del">Delete</button></div>' +
@@ -839,7 +871,8 @@
     bind('#ins-status', function (v) { el.status = v; });
     bind('#ins-tags', function (v) { el.tags = v.split(',').map(function (s) { return s.trim(); }).filter(Boolean); });
     bind('#ins-desc', function (v) { el.description = v; });
-    $('#ins-open', ins).addEventListener('click', function () { openElement(el.id); });
+    var insOpen = $('#ins-open', ins);
+    if (insOpen) insOpen.addEventListener('click', function () { openElement(el.id); });
     var launch = $('#ins-launch', ins);
     if (launch) launch.addEventListener('click', function () { newProjectFlow(el); });
     $('#ins-dup', ins).addEventListener('click', function () {
@@ -993,6 +1026,10 @@
       '<label>Links open in</label><div class="row">' +
       '<button class="small' + (st.linkHandling === 'external' ? ' toggle-on' : '') + '" data-link="external">External browser</button>' +
       '<button class="small' + (st.linkHandling === 'internal' ? ' toggle-on' : '') + '" data-link="internal">In-app Browser panel</button></div>' +
+      '<label>Properties (inspector) panel side</label><div class="row">' +
+      '<button class="small' + (st.inspectorSide !== 'left' ? ' toggle-on' : '') + '" data-insp="right">Right</button>' +
+      '<button class="small' + (st.inspectorSide === 'left' ? ' toggle-on' : '') + '" data-insp="left">Left</button></div>' +
+      '<p class="muted">For left-handed use, the inspector can sit on the left; in a sketch, the tool bar can be mirrored to the right from its own top row. The Projects and Ideas panels resize by dragging their right edge.</p>' +
       '<h3>Storage</h3>' +
       '<p class="muted" id="set-storage-mode"></p>' +
       (S.fsSupported ? '<button class="small" id="set-folder">Choose / connect a folder…</button>' :
@@ -1020,6 +1057,11 @@
     $$('[data-link]', p).forEach(function (b) {
       b.addEventListener('click', function () {
         st.linkHandling = b.getAttribute('data-link'); MPStore.touch(); renderSettingsPanel(p);
+      });
+    });
+    $$('[data-insp]', p).forEach(function (b) {
+      b.addEventListener('click', function () {
+        st.inspectorSide = b.getAttribute('data-insp'); applyTheme(); MPStore.touch(); renderSettingsPanel(p);
       });
     });
     var fb = $('#set-folder', p);
@@ -1089,6 +1131,9 @@
     var st = ws().settings;
     document.documentElement.setAttribute('data-theme', st.theme);
     document.documentElement.style.setProperty('--fontscale', String(st.fontSize / 100));
+    document.documentElement.style.setProperty('--panel-w', (st.panelWidth || 292) + 'px');
+    var wb = $('#workbench');
+    if (wb) wb.classList.toggle('insp-left', st.inspectorSide === 'left');
   }
 
   /* ---------------- zip transfer ---------------- */
@@ -1506,14 +1551,47 @@
     draw();
   };
   EDITORS.checklist = function (main, el) {
+    var showDone = true, showTodo = true, sortMode = 'manual';
+    function counts() {
+      var items = el.data.items || [];
+      var done = items.filter(function (it) { return it.done; }).length;
+      return { done: done, total: items.length };
+    }
+    function updateProgress() {
+      var c = counts();
+      var fill = $('#cl-prog-fill', main), txt = $('#cl-prog-text', main);
+      if (fill) fill.style.width = (c.total ? Math.round(c.done / c.total * 100) : 0) + '%';
+      if (txt) txt.textContent = c.done + ' of ' + c.total + ' checked';
+    }
     function draw() {
-      main.innerHTML = editorHead(el) + '<div id="cl-items"></div>' +
+      main.innerHTML = editorHead(el) +
+        '<div class="toolbar">' +
+        '<label><input type="checkbox" id="cl-showdone"' + (showDone ? ' checked' : '') + '> Show checked</label>' +
+        '<label><input type="checkbox" id="cl-showtodo"' + (showTodo ? ' checked' : '') + '> Show unchecked</label>' +
+        '<label>Sort</label><select id="cl-sort">' +
+        '<option value="manual"' + (sortMode === 'manual' ? ' selected' : '') + '>Manual order</option>' +
+        '<option value="todo"' + (sortMode === 'todo' ? ' selected' : '') + '>Unchecked first</option>' +
+        '<option value="done"' + (sortMode === 'done' ? ' selected' : '') + '>Checked first</option></select></div>' +
+        '<div class="row" style="margin-bottom:0.6rem"><div class="progress grow"><div id="cl-prog-fill"></div></div>' +
+        '<span id="cl-prog-text" class="muted"></span></div>' +
+        '<div id="cl-items"></div>' +
         '<div class="row"><input type="text" id="cl-new" class="grow" placeholder="New checklist item…">' +
         '<button class="small primary" id="cl-add">Add</button></div>';
+      updateProgress();
+      $('#cl-showdone', main).addEventListener('change', function (e) { showDone = e.target.checked; draw(); });
+      $('#cl-showtodo', main).addEventListener('change', function (e) { showTodo = e.target.checked; draw(); });
+      $('#cl-sort', main).addEventListener('change', function (e) { sortMode = e.target.value; draw(); });
       var box = $('#cl-items', main);
-      (el.data.items || []).forEach(function (item, i) {
+      var view = (el.data.items || []).map(function (item, i) { return { item: item, i: i }; })
+        .filter(function (v) { return v.item.done ? showDone : showTodo; });
+      if (sortMode === 'todo') view.sort(function (a, b) { return (a.item.done ? 1 : 0) - (b.item.done ? 1 : 0); });
+      else if (sortMode === 'done') view.sort(function (a, b) { return (a.item.done ? 0 : 1) - (b.item.done ? 0 : 1); });
+      if (!view.length) box.innerHTML = '<p class="muted">Nothing to show with these filters.</p>';
+      view.forEach(function (v) {
+        var item = v.item, i = v.i;
         var row = document.createElement('div');
         row.className = 'card';
+        row.setAttribute('data-i', i);
         row.innerHTML = '<div class="row"><input type="checkbox" ' + (item.done ? 'checked' : '') + '>' +
           '<input type="text" class="grow" value="' + esc(item.text) + '"' +
           (item.done ? ' style="text-decoration:line-through"' : '') + '>' +
@@ -1521,7 +1599,18 @@
         var refs = refChips(el, item, function () { touchEl(el); draw(); });
         $('.cl-refs', row).appendChild(refs);
         $('input[type="checkbox"]', row).addEventListener('change', function (e) {
-          item.done = e.target.checked; touchEl(el); draw();
+          item.done = e.target.checked; touchEl(el);
+          if (sortMode === 'manual') {
+            // Update in place: no re-render, so focus and scroll stay put.
+            var txt = $('input[type="text"]', row);
+            if (txt) txt.style.textDecoration = item.done ? 'line-through' : '';
+            row.style.display = (item.done ? showDone : showTodo) ? '' : 'none';
+            updateProgress();
+          } else {
+            draw();
+            var nr = $('#cl-items [data-i="' + i + '"] input[type="checkbox"]', main);
+            if (nr) nr.focus();
+          }
         });
         $('input[type="text"]', row).addEventListener('change', function (e) {
           item.text = e.target.value; touchEl(el);
@@ -1535,6 +1624,7 @@
         var v = $('#cl-new', main).value.trim(); if (!v) return;
         el.data.items.push({ text: v, done: false, refs: [] });
         touchEl(el); draw();
+        var n = $('#cl-new', main); if (n) n.focus();
       };
       $('#cl-add', main).addEventListener('click', add);
       $('#cl-new', main).addEventListener('keydown', function (e) { if (e.key === 'Enter') add(); });
@@ -1546,9 +1636,10 @@
       main.innerHTML = editorHead(el) + '<div id="tl-items"></div>' +
         '<div class="card"><strong>New entry</strong>' +
         '<div class="row"><input type="date" id="tl-date"><input type="time" id="tl-time">' +
+        '<button class="small" id="tl-clear">Clear time</button>' +
         '<input type="text" id="tl-text" class="grow" placeholder="What happened…">' +
         '<button class="small primary" id="tl-add">Add</button></div>' +
-        '<p class="muted">Time is the hour of the day (optional) — it orders entries within a day. There are no duration totals.</p></div>';
+        '<p class="muted">Time is the hour of the day (optional) — it orders entries within a day. There are no duration totals. Pressing Enter in the text field adds the entry.</p></div>';
       var box = $('#tl-items', main);
       var entries = (el.data.entries || []).slice().sort(function (a, b) {
         return (a.date + 'T' + (a.time || '00:00')).localeCompare(b.date + 'T' + (b.time || '00:00'));
@@ -1557,6 +1648,7 @@
         var i = el.data.entries.indexOf(entry);
         var row = document.createElement('div');
         row.className = 'card';
+        row.setAttribute('data-eidx', i);
         row.innerHTML = '<div class="row"><input type="date" value="' + esc(entry.date) + '">' +
           '<input type="time" value="' + esc(entry.time || '') + '">' +
           '<span class="muted">' + esc(fmtTimeOfDay(entry.time)) + '</span>' +
@@ -1575,22 +1667,32 @@
           });
         });
         var inputs = $$('input', row);
-        inputs[0].addEventListener('change', function (e) { entry.date = e.target.value; touchEl(el); draw(); });
-        inputs[1].addEventListener('change', function (e) { entry.time = e.target.value; touchEl(el); draw(); });
+        // Date/time changes re-sort (and so re-render): put focus back on the
+        // same field of the same entry afterwards, instead of losing it.
+        var refocus = function (type) {
+          var r2 = $('#tl-items [data-eidx="' + i + '"] input[type="' + type + '"]', main);
+          if (r2) r2.focus();
+        };
+        inputs[0].addEventListener('change', function (e) { entry.date = e.target.value; touchEl(el); draw(); refocus('date'); });
+        inputs[1].addEventListener('change', function (e) { entry.time = e.target.value; touchEl(el); draw(); refocus('time'); });
         inputs[2].addEventListener('change', function (e) { entry.text = e.target.value; touchEl(el); });
         $('button.danger', row).addEventListener('click', function () {
           el.data.entries.splice(i, 1); touchEl(el); draw();
         });
         box.appendChild(row);
       });
-      $('#tl-add', main).addEventListener('click', function () {
+      var addEntry = function () {
         var text = $('#tl-text', main).value.trim(); if (!text) return;
         el.data.entries.push({
           date: $('#tl-date', main).value || new Date().toISOString().slice(0, 10),
           time: $('#tl-time', main).value || '', text: text, refs: []
         });
         touchEl(el); draw();
-      });
+        var t = $('#tl-text', main); if (t) t.focus();
+      };
+      $('#tl-add', main).addEventListener('click', addEntry);
+      $('#tl-text', main).addEventListener('keydown', function (e) { if (e.key === 'Enter') addEntry(); });
+      $('#tl-clear', main).addEventListener('click', function () { $('#tl-time', main).value = ''; });
     }
     draw();
   };
@@ -1598,25 +1700,57 @@
   /* ---------------- editors: BoM / Measurement / Asset / 3D ---------------- */
   var BOM_STATUSES = ['To buy', 'Ordered', 'Have', 'N/A', 'Optional'];
   EDITORS.bom = function (main, el) {
+    function derived(r) {
+      var q = qtyValue(r.qty);
+      var counted = el.data.countInTotal[r.status] !== false;
+      var line = (q.value != null && r.price !== '' && r.price != null) ? q.value * Number(r.price) : null;
+      return { q: q, counted: counted, line: line };
+    }
+    /* Refresh only the computed bits (qty note, line total, grand total)
+       in place. Committing a cell must NOT re-render the table: rebuilding
+       the DOM under the focused input is what used to throw focus back to
+       the top of the page on Tab. */
+    function updateDerived() {
+      var total = 0;
+      $$('#bom-body tr', main).forEach(function (tr, i) {
+        var r = (el.data.rows || [])[i]; if (!r) return;
+        var d = derived(r);
+        if (d.counted && d.line != null) total += d.line;
+        var note = $('.qty-note', tr);
+        if (note) {
+          note.className = 'qty-note ' + (d.q.error ? 'warn-text' : 'muted');
+          note.textContent = d.q.error ? '⚠ ' + d.q.error : '= ' + MPFormula.fmt(d.q.value);
+        }
+        var lc = $('.bom-line', tr);
+        if (lc) lc.textContent = d.line != null ? '$' + d.line.toFixed(2) : '—';
+      });
+      var t = $('#bom-total', main);
+      if (t) t.textContent = 'Total (counted statuses): $' + total.toFixed(2);
+    }
+    function commit(inp) {
+      var r = el.data.rows[parseInt(inp.getAttribute('data-i'), 10)];
+      if (!r) return;
+      var f = inp.getAttribute('data-f');
+      r[f] = f === 'price' ? (inp.value === '' ? '' : parseFloat(inp.value)) : inp.value;
+      touchEl(el); updateDerived();
+    }
+    function focusCell(i, f) {
+      var n = $('[data-f="' + f + '"][data-i="' + i + '"]', main);
+      if (n) { n.focus(); if (n.select) n.select(); }
+    }
     function draw() {
-      var ctx = computeMeasurements();
-      var total = 0, warn = [];
       var rowsHtml = (el.data.rows || []).map(function (r, i) {
-        var q = qtyValue(r.qty);
-        var counted = el.data.countInTotal[r.status] !== false;
-        var line = (q.value != null && r.price != null) ? q.value * Number(r.price) : null;
-        if (counted && line != null) total += line;
-        if (q.error) warn.push(i);
+        var d = derived(r);
         return '<tr>' +
           '<td><input type="text" data-f="item" data-i="' + i + '" value="' + esc(r.item) + '"></td>' +
           '<td><input type="text" data-f="qty" data-i="' + i + '" value="' + esc(r.qty) + '" placeholder="1 or =inserts*2">' +
-          (q.error ? '<div class="warn-text">⚠ ' + esc(q.error) + '</div>'
-                   : '<div class="muted">= ' + MPFormula.fmt(q.value) + '</div>') + '</td>' +
+          '<div class="qty-note ' + (d.q.error ? 'warn-text' : 'muted') + '">' +
+          (d.q.error ? '⚠ ' + esc(d.q.error) : '= ' + MPFormula.fmt(d.q.value)) + '</div></td>' +
           '<td><input type="number" step="0.01" data-f="price" data-i="' + i + '" value="' + esc(r.price) + '"></td>' +
           '<td><select data-f="status" data-i="' + i + '">' + BOM_STATUSES.map(function (s) {
             return '<option' + (s === r.status ? ' selected' : '') + '>' + s + '</option>';
           }).join('') + '</select></td>' +
-          '<td>' + (line != null ? '$' + line.toFixed(2) : '—') + '</td>' +
+          '<td class="bom-line">' + (d.line != null ? '$' + d.line.toFixed(2) : '—') + '</td>' +
           '<td><div class="row"><input type="text" data-f="link" data-i="' + i + '" value="' + esc(r.link || '') + '" placeholder="https://…">' +
           '<button class="small" data-go="' + i + '">Go</button></div>' +
           '<input type="text" data-f="note" data-i="' + i + '" value="' + esc(r.note || '') + '" placeholder="Note" style="margin-top:0.2rem"></td>' +
@@ -1628,24 +1762,36 @@
           return '<button class="small' + (on ? ' toggle-on' : '') + '" data-cit="' + s + '">' +
             (on ? '☑ ' : '☐ ') + esc(s) + '</button>';
         }).join('') + '</div>' +
-        '<div class="table-wrap"><table class="grid"><thead><tr><th>Item</th><th>Qty</th><th>Unit $</th>' +
-        '<th>Status</th><th>Line</th><th>Link / Note</th><th></th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
+        '<div class="table-wrap"><table class="grid bom"><colgroup>' +
+        '<col style="width:23%"><col style="width:13%"><col style="width:9%"><col style="width:12%">' +
+        '<col style="width:8%"><col style="width:31%"><col style="width:4%"></colgroup>' +
+        '<thead><tr><th>Item</th><th>Qty</th><th>Unit $</th>' +
+        '<th>Status</th><th>Line</th><th>Link / Note</th><th></th></tr></thead><tbody id="bom-body">' + rowsHtml + '</tbody></table></div>' +
         '<div class="row spread" style="margin-top:0.5rem"><button class="small primary" id="bom-add">+ Add row</button>' +
-        '<strong>Total (counted statuses): $' + total.toFixed(2) + '</strong></div>' +
-        '<p class="muted">Qty is a number, or a formula starting with = that can reference measurements by name, e.g. =inserts*2. Totals update live.</p>';
+        '<strong id="bom-total"></strong></div>' +
+        '<p class="muted">Qty is a number, or a formula starting with = that can reference measurements by name, e.g. =inserts*2. Totals update live. Enter moves to the same column in the next row.</p>';
+      updateDerived();
       $$('[data-cit]', main).forEach(function (b) {
         b.addEventListener('click', function () {
           var s = b.getAttribute('data-cit');
           el.data.countInTotal[s] = !(el.data.countInTotal[s] !== false);
-          touchEl(el); draw();
+          b.classList.toggle('toggle-on', el.data.countInTotal[s]);
+          b.textContent = (el.data.countInTotal[s] ? '☑ ' : '☐ ') + s;
+          touchEl(el); updateDerived();
         });
       });
       $$('[data-f]', main).forEach(function (inp) {
-        inp.addEventListener('change', function () {
-          var r = el.data.rows[parseInt(inp.getAttribute('data-i'), 10)];
-          var f = inp.getAttribute('data-f');
-          r[f] = f === 'price' ? (inp.value === '' ? '' : parseFloat(inp.value)) : inp.value;
-          touchEl(el); draw();
+        inp.addEventListener('change', function () { commit(inp); });
+        inp.addEventListener('keydown', function (e) {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          commit(inp);
+          var i = parseInt(inp.getAttribute('data-i'), 10), f = inp.getAttribute('data-f');
+          if (i >= (el.data.rows || []).length - 1) {
+            el.data.rows.push({ item: '', qty: '1', price: '', status: 'To buy', link: '', note: '' });
+            touchEl(el); draw();
+          }
+          focusCell(i + 1, f);
         });
       });
       $$('[data-go]', main).forEach(function (b) {
@@ -1663,12 +1809,69 @@
       $('#bom-add', main).addEventListener('click', function () {
         el.data.rows.push({ item: '', qty: '1', price: '', status: 'To buy', link: '', note: '' });
         touchEl(el); draw();
+        focusCell(el.data.rows.length - 1, 'item');
       });
     }
     draw();
   };
 
   EDITORS.measurement = function (main, el) {
+    /* Committing a cell patches the Computed / Used-by cells in place
+       instead of re-rendering the table — rebuilding the DOM under the
+       focused input is what used to throw focus to the top of the page. */
+    function patchComputed() {
+      var ctx = computeMeasurements();
+      var results = ctx.tables[el.id] || {};
+      $$('#ms-body tr', main).forEach(function (tr, i) {
+        var r = (el.data.rows || [])[i]; if (!r) return;
+        var res = results[MPFormula.normKey(r.name)] || {};
+        var cell = $('.ms-computed', tr);
+        if (cell) cell.innerHTML = res.error
+          ? '<span class="warn-text">⚠ ' + esc(res.error) + '</span>'
+          : '<strong>' + MPFormula.fmt(res.value) + '</strong>';
+        var used = usedBy(el, r.name);
+        var uc = $('.ms-used', tr);
+        if (uc) uc.textContent = used.length ? used.join('; ') : '—';
+      });
+      // A rename ripples into sibling formulas: refresh their text, but
+      // never touch the field the user is standing in.
+      $$('[data-f]', main).forEach(function (inp) {
+        if (inp === document.activeElement) return;
+        var r = (el.data.rows || [])[parseInt(inp.getAttribute('data-i'), 10)];
+        if (r && inp.value !== String(r[inp.getAttribute('data-f')] == null ? '' : r[inp.getAttribute('data-f')])) {
+          inp.value = r[inp.getAttribute('data-f')] == null ? '' : r[inp.getAttribute('data-f')];
+        }
+      });
+    }
+    function commit(inp) {
+      var i = parseInt(inp.getAttribute('data-i'), 10);
+      var r = el.data.rows[i]; if (!r) return false;
+      var f = inp.getAttribute('data-f');
+      if (f === 'name') {
+        var nv = inp.value.trim();
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(nv)) {
+          toast('Invalid name: letters, numbers, underscore; no spaces; must not start with a digit.');
+          inp.value = r.name;
+          return false;
+        }
+        var old = r.name;
+        if (nv !== old) {
+          (el.data.rows || []).forEach(function (other) {
+            if (other !== r && typeof other.value === 'string') {
+              other.value = other.value.replace(new RegExp('\\b' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g'), nv);
+            }
+          });
+          r.name = nv;
+        }
+        inp.value = nv;
+      } else r[f] = inp.value;
+      touchEl(el); patchComputed();
+      return true;
+    }
+    function focusCell(i, f) {
+      var n = $('[data-f="' + f + '"][data-i="' + i + '"]', main);
+      if (n) { n.focus(); if (n.select) n.select(); }
+    }
     function draw() {
       var ctx = computeMeasurements();
       var results = ctx.tables[el.id] || {};
@@ -1678,43 +1881,35 @@
         return '<tr>' +
           '<td><input type="text" data-f="name" data-i="' + i + '" value="' + esc(r.name) + '" placeholder="name_here"></td>' +
           '<td><input type="text" data-f="value" data-i="' + i + '" value="' + esc(r.value) + '" placeholder="2 or gap*2"></td>' +
-          '<td>' + (res.error ? '<span class="warn-text">⚠ ' + esc(res.error) + '</span>'
+          '<td class="ms-computed">' + (res.error ? '<span class="warn-text">⚠ ' + esc(res.error) + '</span>'
                               : '<strong>' + MPFormula.fmt(res.value) + '</strong>') + '</td>' +
           '<td><input type="text" data-f="unit" data-i="' + i + '" value="' + esc(r.unit || '') + '"></td>' +
           '<td><input type="text" data-f="note" data-i="' + i + '" value="' + esc(r.note || '') + '"></td>' +
-          '<td class="muted">' + (used.length ? esc(used.join('; ')) : '—') + '</td>' +
+          '<td class="ms-used muted">' + (used.length ? esc(used.join('; ')) : '—') + '</td>' +
           '<td><button class="small" data-dup="' + i + '">Duplicate</button> ' +
           '<button class="small danger" data-del="' + i + '">×</button></td></tr>';
       }).join('');
       main.innerHTML = editorHead(el) +
         '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>Value / Formula</th>' +
-        '<th>= Computed</th><th>Unit</th><th>Note</th><th>Used by</th><th></th></tr></thead><tbody>' +
+        '<th>= Computed</th><th>Unit</th><th>Note</th><th>Used by</th><th></th></tr></thead><tbody id="ms-body">' +
         rowsHtml + '</tbody></table></div>' +
         '<button class="small primary" id="ms-add">+ Add measurement</button>' +
         '<p class="muted">Names: letters, numbers, underscore; no spaces; must not start with a digit. ' +
         'Formulas reference rows here by name, or rows in other tables as TableTitle.row_name. ' +
-        'Renaming a row updates references inside this table; anything that breaks shows ⚠ instead of failing silently.</p>';
+        'Renaming a row updates references inside this table; anything that breaks shows ⚠ instead of failing silently. ' +
+        'Enter moves to the same column in the next row.</p>';
       $$('[data-f]', main).forEach(function (inp) {
-        inp.addEventListener('change', function () {
-          var i = parseInt(inp.getAttribute('data-i'), 10);
-          var r = el.data.rows[i], f = inp.getAttribute('data-f');
-          if (f === 'name') {
-            var nv = inp.value.trim();
-            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(nv)) {
-              toast('Invalid name: letters, numbers, underscore; no spaces; must not start with a digit.');
-              draw(); return;
-            }
-            var old = r.name;
-            if (nv !== old) {
-              (el.data.rows || []).forEach(function (other) {
-                if (other !== r && typeof other.value === 'string') {
-                  other.value = other.value.replace(new RegExp('\\b' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g'), nv);
-                }
-              });
-              r.name = nv;
-            }
-          } else r[f] = inp.value;
-          touchEl(el); draw();
+        inp.addEventListener('change', function () { commit(inp); });
+        inp.addEventListener('keydown', function (e) {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          if (!commit(inp)) return;
+          var i = parseInt(inp.getAttribute('data-i'), 10), f = inp.getAttribute('data-f');
+          if (i >= (el.data.rows || []).length - 1) {
+            el.data.rows.push({ name: 'new_value', value: '0', unit: '', note: '' });
+            touchEl(el); draw();
+          }
+          focusCell(i + 1, f);
         });
       });
       $$('[data-dup]', main).forEach(function (b) {
@@ -1735,6 +1930,7 @@
       $('#ms-add', main).addEventListener('click', function () {
         el.data.rows.push({ name: 'new_value', value: '0', unit: '', note: '' });
         touchEl(el); draw();
+        focusCell(el.data.rows.length - 1, 'name');
       });
     }
     draw();
@@ -1874,11 +2070,16 @@
     var data = el.data;
     var tool = 'pen', thickness = 2, color = '#2b2f36';
     var shapeKind = 'rectangle', equalLock = false, sizeMode = 'edge', sizeVal = '';
+    var dimDir = 'h'; // dimension direction: 'h' horizontal lock, 'v' vertical lock, 'free'
+    var eraserMode = 'whole', eraserSize = 14, hoverP = null;
     var view = { z: 1, ox: 0, oy: 0 };
     var selected = null; // {layerId, index}
     var undoStack = [], redoStack = [];
     var drawing = null, dragStart = null, moveOff = null, panning = null;
     var pressureOn = ws().settings.sketchPressure !== false;
+    var smoothLevel = parseInt(ws().settings.sketchSmooth || '0', 10) || 0;
+    var stabLevel = parseInt(ws().settings.sketchStab || '0', 10) || 0;
+    var STAB_LEN = [0, 10, 26];
     function pressFactor(e) {
       if (!pressureOn) return 1;
       var pr = (e && e.pressure && e.pressure > 0) ? e.pressure : 0.6;
@@ -1893,25 +2094,36 @@
 
     main.innerHTML = editorHead(el) +
       '<div class="sketch-wrap">' +
-      '<div class="toolbar" id="sk-tools">' +
-      ['select', 'pen', 'highlight', 'eraser', 'shape', 'dim', 'label'].map(function (t) {
-        return '<button class="small" data-tool="' + t + '">' + t[0].toUpperCase() + t.slice(1) + '</button>';
-      }).join('') +
-      '<span class="sep"></span><label style="margin:0">Thickness</label>' +
+      '<div class="toolbar" id="sk-controls">' +
+      '<label style="margin:0">Thickness</label>' +
       '<input type="number" id="sk-thick" class="narrow" min="1" max="20" step="0.5" value="2">' +
       '<button class="small" id="sk-pressure"></button>' +
+      '<label style="margin:0">Smooth</label><select id="sk-smooth"><option value="0">Off</option><option value="1">Low</option><option value="2">High</option></select>' +
+      '<label style="margin:0">Stabilizer</label><select id="sk-stab"><option value="0">Off</option><option value="1">Short</option><option value="2">Long</option></select>' +
       '<select id="sk-color"><option value="#2b2f36">Black</option><option value="#2456c8">Blue</option>' +
       '<option value="#c22f1d">Red</option><option value="#1e7a1e">Green</option><option value="#8a6100">Brown</option></select>' +
       '<span class="sep"></span><button class="small" id="sk-undo">Undo</button><button class="small" id="sk-redo">Redo</button>' +
       '<button class="small" id="sk-zin">Zoom +</button><button class="small" id="sk-zout">Zoom −</button><button class="small" id="sk-zfit">Fit</button>' +
+      '<span class="sep"></span><label style="margin:0">Tools</label><select id="sk-toolsside">' +
+      '<option value="left"' + (ws().settings.toolsSide !== 'right' ? ' selected' : '') + '>Left</option>' +
+      '<option value="right"' + (ws().settings.toolsSide === 'right' ? ' selected' : '') + '>Right</option></select>' +
       '</div>' +
       '<div class="toolbar" id="sk-opts"></div>' +
-      '<div class="sketch-canvas-box"><canvas class="sketch" id="sk-canvas" width="960" height="660"></canvas></div>' +
+      '<div class="sketch-body' + (ws().settings.toolsSide === 'right' ? ' tools-right' : '') + '">' +
+      '<div class="sketch-tools-v" id="sk-tools">' +
+      ['select', 'pen', 'highlight', 'eraser', 'shape', 'dim', 'label'].map(function (t) {
+        return '<button class="small" data-tool="' + t + '">' + t[0].toUpperCase() + t.slice(1) + '</button>';
+      }).join('') +
+      '</div>' +
+      '<div class="sketch-main"><div class="sketch-canvas-box"><canvas class="sketch" id="sk-canvas" width="960" height="660"></canvas></div></div>' +
+      '</div>' +
       '<div class="row"><div class="grow"><strong>Layers</strong><div id="sk-layers"></div></div></div>' +
       '<div class="toolbar"><label style="margin:0">Template</label><select id="sk-template">' +
       ['dots', 'grid', 'graph', 'blank'].map(function (t) {
         return '<option' + (t === data.template ? ' selected' : '') + '>' + t + '</option>';
       }).join('') + '</select>' +
+      '<label style="margin:0">1 square =</label>' +
+      '<input type="number" id="sk-unit" class="narrow" min="1" max="100" step="1" value="' + (data.unitMm || 10) + '"><span class="muted">mm</span>' +
       '<label style="margin:0">Scale</label><select id="sk-scale">' +
       '<option value="NTS"' + (data.scaleMode === 'NTS' ? ' selected' : '') + '>NOT TO SCALE</option>' +
       '<option value="SCALE"' + (data.scaleMode === 'SCALE' ? ' selected' : '') + '>TO SCALE</option></select>' +
@@ -1933,25 +2145,33 @@
     function paperColor() {
       return getComputedStyle(document.documentElement).getPropertyValue('--canvas-bg').trim() || '#f7f5ef';
     }
-    function drawGrid(c, unit) {
+    /* Tiles the template over the visible world rectangle [x0,y0]-[x1,y1].
+       The canvas is infinite, so the pattern is anchored to the world
+       origin and drawn wherever the view currently is. One square is
+       unitMm millimetres: step (world px) = unitMm × pxPerMm, the same
+       conversion the dimension auto-measure uses. */
+    function drawGrid(c, unit, x0, y0, x1, y1) {
       if (data.template === 'blank') return;
       c.save();
       c.strokeStyle = 'rgba(90,110,140,0.35)'; c.fillStyle = 'rgba(90,110,140,0.5)';
       c.lineWidth = 1 / unit;
-      var step = 24;
+      var step = (data.unitMm || 10) * (data.pxPerMm || 3);
+      while (step * unit < 4) step *= 5; // keep loops bounded when zoomed far out
+      var gx0 = Math.floor(x0 / step) * step, gy0 = Math.floor(y0 / step) * step;
       if (data.template === 'dots') {
-        for (var x = step; x < W; x += step) for (var y = step; y < H; y += step) {
+        for (var x = gx0; x <= x1; x += step) for (var y = gy0; y <= y1; y += step) {
           c.beginPath(); c.arc(x, y, 1.6 / unit, 0, 7); c.fill();
         }
       } else {
-        for (var gx = step; gx < W; gx += step) {
-          c.beginPath(); c.moveTo(gx, 0); c.lineTo(gx, H);
-          c.strokeStyle = (data.template === 'graph' && gx % 120 === 0) ? 'rgba(90,110,140,0.7)' : 'rgba(90,110,140,0.3)';
+        var major = step * 5;
+        for (var gx = gx0; gx <= x1; gx += step) {
+          c.beginPath(); c.moveTo(gx, y0); c.lineTo(gx, y1);
+          c.strokeStyle = (data.template === 'graph' && Math.round(gx / step) % 5 === 0) ? 'rgba(90,110,140,0.7)' : 'rgba(90,110,140,0.3)';
           c.stroke();
         }
-        for (var gy = step; gy < H; gy += step) {
-          c.beginPath(); c.moveTo(0, gy); c.lineTo(W, gy);
-          c.strokeStyle = (data.template === 'graph' && gy % 120 === 0) ? 'rgba(90,110,140,0.7)' : 'rgba(90,110,140,0.3)';
+        for (var gy = gy0; gy <= y1; gy += step) {
+          c.beginPath(); c.moveTo(x0, gy); c.lineTo(x1, gy);
+          c.strokeStyle = (data.template === 'graph' && Math.round(gy / step) % 5 === 0) ? 'rgba(90,110,140,0.7)' : 'rgba(90,110,140,0.3)';
           c.stroke();
         }
       }
@@ -1964,7 +2184,10 @@
         return MPFormula.fmt(r.value);
       }
       if (it.value) return it.value;
-      return MPFormula.fmt(it.w / (data.pxPerMm || 3));
+      var ppm = data.pxPerMm || 3;
+      if (it.dir === 'v') return MPFormula.fmt(Math.abs(it.h) / ppm);
+      if (it.dir === 'free') return MPFormula.fmt(Math.sqrt(it.w * it.w + it.h * it.h) / ppm);
+      return MPFormula.fmt(Math.abs(it.w) / ppm);
     }
     function drawItem(c, it) {
       c.save();
@@ -1977,9 +2200,37 @@
           c.fillStyle = c.strokeStyle;
           c.beginPath(); c.arc(pts[0][0], pts[0][1], Math.max(0.4, it.width * pf(pts[0]) * hmul / 2), 0, 7); c.fill();
         }
-        for (var si = 1; si < pts.length; si++) {
-          c.lineWidth = Math.max(0.3, it.width * ((pf(pts[si - 1]) + pf(pts[si])) / 2) * hmul);
-          c.beginPath(); c.moveTo(pts[si - 1][0], pts[si - 1][1]); c.lineTo(pts[si][0], pts[si][1]); c.stroke();
+        var sp = pts;
+        if (it.smooth && pts.length > 2) {
+          sp = pts.map(function (pt) { return pt.slice(); });
+          for (var pass = 0; pass < it.smooth; pass++) {
+            var out = [sp[0]];
+            for (var mi = 1; mi < sp.length - 1; mi++) {
+              var pa = sp[mi - 1], cu = sp[mi], ne = sp[mi + 1];
+              out.push([
+                pa[0] * 0.25 + cu[0] * 0.5 + ne[0] * 0.25,
+                pa[1] * 0.25 + cu[1] * 0.5 + ne[1] * 0.25,
+                pf(pa) * 0.25 + pf(cu) * 0.5 + pf(ne) * 0.25
+              ]);
+            }
+            out.push(sp[sp.length - 1]); sp = out;
+          }
+        }
+        if (it.smooth && sp.length > 2) {
+          var sx = sp[0][0], sy = sp[0][1];
+          for (var qi = 1; qi < sp.length - 1; qi++) {
+            var ex = (sp[qi][0] + sp[qi + 1][0]) / 2, ey = (sp[qi][1] + sp[qi + 1][1]) / 2;
+            c.lineWidth = Math.max(0.3, it.width * pf(sp[qi]) * hmul);
+            c.beginPath(); c.moveTo(sx, sy); c.quadraticCurveTo(sp[qi][0], sp[qi][1], ex, ey); c.stroke();
+            sx = ex; sy = ey;
+          }
+          c.lineWidth = Math.max(0.3, it.width * pf(sp[sp.length - 1]) * hmul);
+          c.beginPath(); c.moveTo(sx, sy); c.lineTo(sp[sp.length - 1][0], sp[sp.length - 1][1]); c.stroke();
+        } else {
+          for (var si = 1; si < sp.length; si++) {
+            c.lineWidth = Math.max(0.3, it.width * ((pf(sp[si - 1]) + pf(sp[si])) / 2) * hmul);
+            c.beginPath(); c.moveTo(sp[si - 1][0], sp[si - 1][1]); c.lineTo(sp[si][0], sp[si][1]); c.stroke();
+          }
         }
       } else if (it.kind === 'shape') {
         c.strokeStyle = it.color; c.lineWidth = it.width || 2;
@@ -2000,36 +2251,85 @@
         }
         c.stroke();
       } else if (it.kind === 'dim') {
-        var midY = it.y + it.h / 2;
         c.strokeStyle = '#2b2f36'; c.fillStyle = '#2b2f36'; c.lineWidth = 1.4;
-        c.beginPath();
-        c.moveTo(it.x, it.y); c.lineTo(it.x, it.y + it.h);
-        c.moveTo(it.x + it.w, it.y); c.lineTo(it.x + it.w, it.y + it.h);
-        c.moveTo(it.x, midY); c.lineTo(it.x + it.w, midY);
-        c.stroke();
-        c.beginPath();
-        c.moveTo(it.x, midY); c.lineTo(it.x + 9, midY - 3.5); c.lineTo(it.x + 9, midY + 3.5); c.closePath();
-        c.moveTo(it.x + it.w, midY); c.lineTo(it.x + it.w - 9, midY - 3.5); c.lineTo(it.x + it.w - 9, midY + 3.5); c.closePath();
-        c.fill();
-        c.font = '600 14px system-ui'; c.textAlign = 'center';
-        c.fillText(dimText(it), it.x + it.w / 2, it.y - 5);
+        if (it.dir === 'v') {
+          // Vertical lock: x,y is the top point, h is the extent, w the stamp width.
+          var midX = it.x + it.w / 2;
+          c.beginPath();
+          c.moveTo(it.x, it.y); c.lineTo(it.x + it.w, it.y);
+          c.moveTo(it.x, it.y + it.h); c.lineTo(it.x + it.w, it.y + it.h);
+          c.moveTo(midX, it.y); c.lineTo(midX, it.y + it.h);
+          c.stroke();
+          c.beginPath();
+          c.moveTo(midX, it.y); c.lineTo(midX - 3.5, it.y + 9); c.lineTo(midX + 3.5, it.y + 9); c.closePath();
+          c.moveTo(midX, it.y + it.h); c.lineTo(midX - 3.5, it.y + it.h - 9); c.lineTo(midX + 3.5, it.y + it.h - 9); c.closePath();
+          c.fill();
+          c.save();
+          c.translate(midX - 6, it.y + it.h / 2); c.rotate(-Math.PI / 2);
+          c.font = '600 14px system-ui'; c.textAlign = 'center';
+          c.fillText(dimText(it), 0, 0);
+          c.restore();
+        } else if (it.dir === 'free') {
+          // Free: the measured line runs corner to corner along the drag.
+          var fx2 = it.x + it.w, fy2 = it.y + it.h;
+          var flen = Math.sqrt(it.w * it.w + it.h * it.h) || 1;
+          var ux = it.w / flen, uy = it.h / flen, nx = -uy, ny = ux;
+          c.beginPath();
+          c.moveTo(it.x + nx * 8, it.y + ny * 8); c.lineTo(it.x - nx * 8, it.y - ny * 8);
+          c.moveTo(fx2 + nx * 8, fy2 + ny * 8); c.lineTo(fx2 - nx * 8, fy2 - ny * 8);
+          c.moveTo(it.x, it.y); c.lineTo(fx2, fy2);
+          c.stroke();
+          c.beginPath();
+          c.moveTo(it.x, it.y); c.lineTo(it.x + ux * 9 + nx * 3.5, it.y + uy * 9 + ny * 3.5); c.lineTo(it.x + ux * 9 - nx * 3.5, it.y + uy * 9 - ny * 3.5); c.closePath();
+          c.moveTo(fx2, fy2); c.lineTo(fx2 - ux * 9 + nx * 3.5, fy2 - uy * 9 + ny * 3.5); c.lineTo(fx2 - ux * 9 - nx * 3.5, fy2 - uy * 9 - ny * 3.5); c.closePath();
+          c.fill();
+          c.font = '600 14px system-ui'; c.textAlign = 'center';
+          c.fillText(dimText(it), (it.x + fx2) / 2 + nx * 11, (it.y + fy2) / 2 + ny * 11);
+        } else {
+          var midY = it.y + it.h / 2;
+          c.beginPath();
+          c.moveTo(it.x, it.y); c.lineTo(it.x, it.y + it.h);
+          c.moveTo(it.x + it.w, it.y); c.lineTo(it.x + it.w, it.y + it.h);
+          c.moveTo(it.x, midY); c.lineTo(it.x + it.w, midY);
+          c.stroke();
+          c.beginPath();
+          c.moveTo(it.x, midY); c.lineTo(it.x + 9, midY - 3.5); c.lineTo(it.x + 9, midY + 3.5); c.closePath();
+          c.moveTo(it.x + it.w, midY); c.lineTo(it.x + it.w - 9, midY - 3.5); c.lineTo(it.x + it.w - 9, midY + 3.5); c.closePath();
+          c.fill();
+          c.font = '600 14px system-ui'; c.textAlign = 'center';
+          c.fillText(dimText(it), it.x + it.w / 2, it.y - 5);
+        }
       } else if (it.kind === 'label') {
         c.fillStyle = '#2b2f36'; c.font = '700 15px system-ui'; c.textAlign = 'left';
         c.fillText(it.text, it.x, it.y);
       }
       c.restore();
     }
-    function draw() {
+    /* paint() redraws only the canvas, refitting the backing store to the
+       canvas box's current size (the box is fluid, so panels opening,
+       closing or being dragged resize it — a ResizeObserver below calls
+       paint). The world mapping unit = canvas.width / W is unchanged, so
+       saved coordinates mean the same thing at any box size; the surface
+       is infinite and the visible world rect follows the view. */
+    function paint() {
       var dpr = window.devicePixelRatio || 1;
       var cssW = canvas.clientWidth || 960;
-      var cssH = cssW * H / W;
+      var cssH = canvas.clientHeight || 660;
       canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
-      canvas.style.height = cssH + 'px';
       var unit = canvas.width / W;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.fillStyle = paperColor(); ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(unit * view.z, 0, 0, unit * view.z, unit * view.ox, unit * view.oy);
-      drawGrid(ctx, unit * view.z);
+      var vx0 = -view.ox / view.z, vy0 = -view.oy / view.z;
+      var vx1 = vx0 + canvas.width / (unit * view.z), vy1 = vy0 + canvas.height / (unit * view.z);
+      drawGrid(ctx, unit * view.z, vx0, vy0, vx1, vy1);
+      // The original sheet, kept as a frame of reference: the title block
+      // and Export still belong to this region.
+      ctx.save();
+      ctx.strokeStyle = 'rgba(90,110,140,0.65)'; ctx.setLineDash([10, 6]);
+      ctx.lineWidth = 1.2 / (unit * view.z);
+      ctx.strokeRect(0, 0, W, H);
+      ctx.restore();
       data.layers.forEach(function (lay) {
         if (!lay.visible) return;
         (lay.items || []).forEach(function (it) { drawItem(ctx, it); });
@@ -2042,7 +2342,16 @@
           ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8); ctx.restore();
         }
       }
+      if (tool === 'eraser' && eraserMode === 'traditional' && hoverP) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(90,110,140,0.8)'; ctx.lineWidth = 1.2 / (unit * view.z);
+        ctx.beginPath(); ctx.arc(hoverP.x, hoverP.y, eraserSize, 0, 7); ctx.stroke();
+        ctx.restore();
+      }
       drawTitleBlock(ctx);
+    }
+    function draw() {
+      paint();
       drawOpts(); drawLayers(); drawSelBar();
     }
     function drawTitleBlock(c) {
@@ -2078,7 +2387,16 @@
           w: Math.max.apply(null, xs) - Math.min.apply(null, xs) || 4, h: Math.max.apply(null, ys) - Math.min.apply(null, ys) || 4 };
       }
       if (it.kind === 'label') return { x: it.x, y: it.y - 14, w: 90, h: 18 };
-      return { x: it.x, y: it.y, w: Math.abs(it.w), h: Math.abs(it.h) };
+      if (it.kind === 'dim' && it.dir === 'v') {
+        return { x: it.x, y: it.y, w: Math.abs(it.w), h: Math.abs(it.h) };
+      }
+      // Shapes and dims can carry signed w/h (dragged up or left); the box
+      // must start at the min corner. Returning {x, y, |w|, |h|} here is
+      // what displaced the selection outline down-right of such shapes.
+      return {
+        x: Math.min(it.x, it.x + (it.w || 0)), y: Math.min(it.y, it.y + (it.h || 0)),
+        w: Math.abs(it.w) || 4, h: Math.abs(it.h) || 4
+      };
     }
     function drawOpts() {
       var box = $('#sk-opts', main);
@@ -2100,8 +2418,31 @@
         $('#so-eq', box).addEventListener('change', function (e) { equalLock = e.target.checked; });
         $('#so-mode', box).addEventListener('change', function (e) { sizeMode = e.target.value; });
         $('#so-size', box).addEventListener('change', function (e) { sizeVal = e.target.value; });
+      } else if (tool === 'eraser') {
+        box.innerHTML = '<label style="margin:0">Eraser</label><select id="so-eramode">' +
+          [['whole', 'Whole item'], ['segment', 'Segment'], ['traditional', 'Traditional']].map(function (o) {
+            return '<option value="' + o[0] + '"' + (o[0] === eraserMode ? ' selected' : '') + '>' + o[1] + '</option>';
+          }).join('') + '</select>' +
+          (eraserMode === 'traditional'
+            ? '<label style="margin:0">Size</label><input type="number" id="so-erasize" class="narrow" min="2" max="80" step="1" value="' + eraserSize + '">'
+            : '') +
+          '<span class="muted">' +
+          (eraserMode === 'whole' ? 'Click or drag over an item to delete the whole item.' :
+           eraserMode === 'segment' ? 'Click or drag over a stroke to cut the segments touched; the rest stays as separate strokes.' :
+           'Drag to rub out: points inside the circle are removed and strokes split; shapes, dimensions and labels under it are deleted whole.') +
+          '</span>';
+        $('#so-eramode', box).addEventListener('change', function (e) { eraserMode = e.target.value; drawOpts(); paint(); });
+        var esz = $('#so-erasize', box);
+        if (esz) esz.addEventListener('change', function (e) {
+          eraserSize = Math.min(80, Math.max(2, parseFloat(e.target.value) || 14)); paint();
+        });
       } else if (tool === 'dim') {
-        box.innerHTML = '<span class="muted">Drag to place the dimension (shape keeps its proportions). Value is measured, or set it after placing — free-typed values are allowed — or give it a measurement name to drive it.</span>';
+        box.innerHTML = '<label style="margin:0">Direction</label><select id="so-dimdir">' +
+          [['h', 'Horizontal lock'], ['v', 'Vertical lock'], ['free', 'Free']].map(function (o) {
+            return '<option value="' + o[0] + '"' + (o[0] === dimDir ? ' selected' : '') + '>' + o[1] + '</option>';
+          }).join('') + '</select>' +
+          '<span class="muted">Drag to place the dimension. Value is measured, or set it after placing — free-typed values are allowed — or give it a measurement name to drive it.</span>';
+        $('#so-dimdir', box).addEventListener('change', function (e) { dimDir = e.target.value; });
       } else if (tool === 'label') {
         box.innerHTML = '<label style="margin:0">Label</label><select id="so-label">' +
           ['TOP', 'SIDE', 'FRONT', 'BACK', 'SECTION A–A', 'DETAIL'].map(function (s) { return '<option>' + s + '</option>'; }).join('') +
@@ -2156,12 +2497,19 @@
       if (!it) { bar.innerHTML = ''; return; }
       if (it.kind === 'dim') {
         bar.innerHTML = '<div class="toolbar"><span>Dimension:</span>' +
+          '<span class="muted">' + (it.dir === 'v' ? 'Vertical' : it.dir === 'free' ? 'Free' : 'Horizontal') + '</span>' +
           '<label style="margin:0">Value</label><input type="text" id="sb-val" class="narrow" value="' + esc(it.value || '') + '" placeholder="measured">' +
           '<label style="margin:0">Measurement name</label><input type="text" id="sb-ref" class="narrow" value="' + esc(it.ref || '') + '" placeholder="e.g. base_width">' +
-          '<span class="muted">Shows: ' + esc(dimText(it)) + '</span>' +
+          '<span class="muted">Shows: <span id="sb-shows">' + esc(dimText(it)) + '</span></span>' +
           '<button class="small danger" id="sb-del">Delete</button></div>';
-        $('#sb-val', bar).addEventListener('change', function (e) { it.value = e.target.value; changed(); });
-        $('#sb-ref', bar).addEventListener('change', function (e) { it.ref = e.target.value.trim(); changed(); });
+        // Commit in place (canvas repaint only): rebuilding this bar on
+        // change would destroy the focused field.
+        var patchShows = function () {
+          var s = $('#sb-shows', bar); if (s) s.textContent = dimText(it);
+          touchEl(el); paint();
+        };
+        $('#sb-val', bar).addEventListener('change', function (e) { it.value = e.target.value; patchShows(); });
+        $('#sb-ref', bar).addEventListener('change', function (e) { it.ref = e.target.value.trim(); patchShows(); });
       } else if (it.kind === 'shape') {
         var ppm = data.pxPerMm || 3;
         bar.innerHTML = '<div class="toolbar"><span>Stencil size (mm):</span>' +
@@ -2169,10 +2517,10 @@
           '<label style="margin:0">H</label><input type="number" id="sb-h" class="narrow" value="' + MPFormula.fmt(Math.abs(it.h) / ppm) + '">' +
           '<button class="small danger" id="sb-del">Delete</button></div>';
         $('#sb-w', bar).addEventListener('change', function (e) {
-          var v = parseFloat(e.target.value); if (!isNaN(v)) it.w = v * ppm * Math.sign(it.w || 1); changed();
+          var v = parseFloat(e.target.value); if (!isNaN(v)) { it.w = v * ppm * Math.sign(it.w || 1); touchEl(el); paint(); }
         });
         $('#sb-h', bar).addEventListener('change', function (e) {
-          var v = parseFloat(e.target.value); if (!isNaN(v)) it.h = v * ppm * Math.sign(it.h || 1); changed();
+          var v = parseFloat(e.target.value); if (!isNaN(v)) { it.h = v * ppm * Math.sign(it.h || 1); touchEl(el); paint(); }
         });
       } else {
         bar.innerHTML = '<div class="toolbar"><button class="small danger" id="sb-del">Delete selected</button></div>';
@@ -2219,7 +2567,7 @@
       if (tool === 'pen' || tool === 'highlight') {
         if (lay.locked) { toast('Layer is locked.'); return; }
         pushUndo();
-        drawing = { kind: 'stroke', tool: tool === 'highlight' ? 'highlight' : 'pen', color: color, width: thickness, points: [[p.x, p.y, pressFactor(e)]] };
+        drawing = { kind: 'stroke', tool: tool === 'highlight' ? 'highlight' : 'pen', color: color, width: thickness, smooth: smoothLevel, anchor: stabLevel ? { x: p.x, y: p.y } : null, points: [[p.x, p.y, pressFactor(e)]] };
         lay.items.push(drawing);
       } else if (tool === 'eraser') {
         if (lay.locked) return;
@@ -2258,25 +2606,40 @@
     });
     canvas.addEventListener('pointermove', function (e) {
       var p = toWorld(e);
+      if (tool === 'eraser') hoverP = p;
       if (panning) {
         var r = canvas.getBoundingClientRect(), unit = r.width / W;
         view.ox = panning.ox + (e.clientX - panning.x) / unit / view.z;
         view.oy = panning.oy + (e.clientY - panning.y) / unit / view.z;
-        draw(); return;
+        paint(); return;
       }
       if (drawing) {
         var last = drawing.points[drawing.points.length - 1];
-        if (Math.abs(p.x - last[0]) + Math.abs(p.y - last[1]) > 1.2) {
-          drawing.points.push([p.x, p.y, pressFactor(e)]);
-          draw();
+        var px = p.x, py = p.y;
+        if (drawing.anchor) {
+          var an = drawing.anchor, adx = px - an.x, ady = py - an.y;
+          var ad = Math.sqrt(adx * adx + ady * ady), alen = STAB_LEN[stabLevel] || 10;
+          if (ad > alen) { an.x = px - adx / ad * alen; an.y = py - ady / ad * alen; }
+          px = an.x; py = an.y;
+        }
+        if (Math.abs(px - last[0]) + Math.abs(py - last[1]) > 1.2) {
+          drawing.points.push([px, py, pressFactor(e)]);
+          paint();
         }
       } else if (dragStart && (tool === 'shape' || tool === 'dim')) {
-        draw();
-        var c = ctx, unit = (canvas.width / W) * view.z;
+        paint();
+        var c = ctx;
         c.save();
         c.strokeStyle = '#2456c8'; c.setLineDash([5, 4]); c.lineWidth = 1.4;
-        if (tool === 'dim') c.strokeRect(dragStart.x, dragStart.y, p.x - dragStart.x, Math.max(20, Math.abs(p.x - dragStart.x) * 0.18));
-        else c.strokeRect(dragStart.x, dragStart.y, p.x - dragStart.x, p.y - dragStart.y);
+        if (tool === 'dim' && dimDir === 'v') {
+          c.strokeRect(dragStart.x, dragStart.y, Math.max(20, Math.abs(p.y - dragStart.y) * 0.18), p.y - dragStart.y);
+        } else if (tool === 'dim' && dimDir === 'free') {
+          c.beginPath(); c.moveTo(dragStart.x, dragStart.y); c.lineTo(p.x, p.y); c.stroke();
+        } else if (tool === 'dim') {
+          c.strokeRect(dragStart.x, dragStart.y, p.x - dragStart.x, Math.max(20, Math.abs(p.x - dragStart.x) * 0.18));
+        } else {
+          c.strokeRect(dragStart.x, dragStart.y, p.x - dragStart.x, p.y - dragStart.y);
+        }
         c.restore();
       } else if (moveOff && selected) {
         var it = itemAt(selected.layerId, selected.index);
@@ -2287,20 +2650,43 @@
             it.points = o.points.map(function (pt) { var np = [pt[0] + dx, pt[1] + dy]; if (pt[2] != null) np.push(pt[2]); return np; });
           } else if (it.kind === 'label') { it.x = o.x + dx; it.y = o.y + dy; }
           else { it.x = o.x + dx; it.y = o.y + dy; }
-          draw();
+          paint();
         }
       } else if (tool === 'eraser' && e.buttons) {
         eraseAt(activeLayer(), p);
+      } else if (tool === 'eraser' && eraserMode === 'traditional') {
+        paint();
       }
+    });
+    canvas.addEventListener('pointerleave', function () {
+      if (hoverP) { hoverP = null; if (tool === 'eraser') paint(); }
     });
     canvas.addEventListener('pointerup', function (e) {
       var p = toWorld(e);
       if (panning) { panning = null; return; }
-      if (drawing) { drawing = null; changed(); return; }
+      if (drawing) {
+        if (drawing.anchor) {
+          var lp = drawing.points[drawing.points.length - 1];
+          if (Math.abs(p.x - lp[0]) + Math.abs(p.y - lp[1]) > 1.2) {
+            drawing.points.push([p.x, p.y, pressFactor(e)]);
+          }
+        }
+        delete drawing.anchor;
+        drawing = null; changed(); return;
+      }
       if (dragStart && tool === 'shape') {
         var lay = activeLayer();
         var r = sizedShape(dragStart.x, dragStart.y, p.x - dragStart.x, p.y - dragStart.y);
-        if (Math.abs(r.w) < 3 && sizeVal === '') { dragStart = null; return; }
+        // Repaint on this early return too: the drag preview was painted
+        // straight onto the canvas, and skipping the repaint is what left
+        // a stray dashed blue line behind after a shape attempt.
+        if (Math.abs(r.w) < 3 && sizeVal === '') { dragStart = null; paint(); return; }
+        // Normalise to positive w/h with x,y at the min corner, so the
+        // stored geometry, its bbox and its selection outline all agree
+        // (a shape dragged up/left otherwise kept negative w/h while its
+        // bbox assumed positive, displacing the outline down-right).
+        if (r.w < 0) { r.x += r.w; r.w = -r.w; }
+        if (r.h < 0) { r.y += r.h; r.h = -r.h; }
         pushUndo();
         lay.items.push({ kind: 'shape', shape: shapeKind, x: r.x, y: r.y, w: r.w, h: r.h, color: color, width: thickness });
         selected = { layerId: lay.id, index: lay.items.length - 1 };
@@ -2308,22 +2694,119 @@
       }
       if (dragStart && tool === 'dim') {
         var lay2 = activeLayer();
-        var w = Math.abs(p.x - dragStart.x);
-        if (w < 12) { dragStart = null; draw(); return; }
+        var ddx = p.x - dragStart.x, ddy = p.y - dragStart.y;
+        var dimItem = null;
+        if (dimDir === 'v') {
+          var hh = Math.abs(ddy);
+          if (hh >= 12) dimItem = { kind: 'dim', dir: 'v', x: dragStart.x, y: Math.min(p.y, dragStart.y), w: Math.max(22, hh * 0.18), h: hh, value: '', ref: '' };
+        } else if (dimDir === 'free') {
+          if (Math.sqrt(ddx * ddx + ddy * ddy) >= 12) {
+            dimItem = { kind: 'dim', dir: 'free', x: dragStart.x, y: dragStart.y, w: ddx, h: ddy, value: '', ref: '' };
+          }
+        } else {
+          var w = Math.abs(ddx);
+          if (w >= 12) dimItem = { kind: 'dim', dir: 'h', x: Math.min(p.x, dragStart.x), y: dragStart.y, w: w, h: Math.max(22, w * 0.18), value: '', ref: '' };
+        }
+        if (!dimItem) { dragStart = null; paint(); return; }
         pushUndo();
-        lay2.items.push({ kind: 'dim', x: Math.min(p.x, dragStart.x), y: dragStart.y, w: w, h: Math.max(22, w * 0.18), value: '', ref: '' });
+        lay2.items.push(dimItem);
         selected = { layerId: lay2.id, index: lay2.items.length - 1 };
         dragStart = null; changed(); return;
       }
       if (moveOff) { moveOff = null; touchEl(el); }
     });
-    function eraseAt(lay, p) {
-      var before = lay.items.length;
-      lay.items = lay.items.filter(function (it) {
-        var b = itemBBox(it);
-        return !(p.x >= b.x - 3 && p.x <= b.x + b.w + 3 && p.y >= b.y - 3 && p.y <= b.y + b.h + 3);
+    canvas.addEventListener('pointercancel', function () {
+      // An interrupted gesture must not leave a preview painted or a
+      // half-finished stroke dangling.
+      panning = null; moveOff = null;
+      if (drawing) { delete drawing.anchor; drawing = null; changed(); return; }
+      if (dragStart) { dragStart = null; paint(); }
+    });
+    function segDist(px, py, ax, ay, bx, by) {
+      var dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+      var t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      var ex = px - (ax + t * dx), ey = py - (ay + t * dy);
+      return Math.sqrt(ex * ex + ey * ey);
+    }
+    /* Split a stroke's points into runs of >= 2 around cut segments.
+       Returns null when nothing is cut. */
+    function splitBySegments(pts, isCut) {
+      var runs = [], cur = [], any = false;
+      for (var i = 1; i < pts.length; i++) {
+        if (isCut(pts[i - 1], pts[i])) {
+          any = true;
+          if (cur.length >= 2) runs.push(cur);
+          cur = [];
+        } else {
+          if (!cur.length) cur.push(pts[i - 1]);
+          cur.push(pts[i]);
+        }
+      }
+      if (cur.length >= 2) runs.push(cur);
+      return any ? runs : null;
+    }
+    /* Same, but cutting individual points (traditional eraser). */
+    function splitByPoints(pts, isHit) {
+      var runs = [], cur = [], any = false;
+      pts.forEach(function (pt) {
+        if (isHit(pt)) {
+          any = true;
+          if (cur.length >= 2) runs.push(cur);
+          cur = [];
+        } else cur.push(pt);
       });
-      if (lay.items.length !== before) draw();
+      if (cur.length >= 2) runs.push(cur);
+      return any ? runs : null;
+    }
+    function eraseAt(lay, p) {
+      var changedAny = false;
+      var out = [];
+      lay.items.forEach(function (it) {
+        if (it.kind !== 'stroke' || eraserMode === 'whole') {
+          // Whole-item mode (and every non-stroke item in any mode):
+          // delete the item when the pointer touches its bbox.
+          var b = itemBBox(it);
+          var pad = (it.kind !== 'stroke' && eraserMode === 'traditional') ? eraserSize : 3;
+          if (p.x >= b.x - pad && p.x <= b.x + b.w + pad && p.y >= b.y - pad && p.y <= b.y + b.h + pad) {
+            changedAny = true; return;
+          }
+          out.push(it); return;
+        }
+        var pts = it.points || [];
+        if (pts.length <= 1) {
+          if (!pts.length) { out.push(it); return; }
+          var rr = eraserMode === 'traditional' ? eraserSize : Math.max(6, it.width || 2);
+          var ex = pts[0][0] - p.x, ey = pts[0][1] - p.y;
+          if (ex * ex + ey * ey <= rr * rr) { changedAny = true; return; }
+          out.push(it); return;
+        }
+        var runs = null;
+        if (eraserMode === 'segment') {
+          var tol = Math.max(6, it.width || 2);
+          runs = splitBySegments(pts, function (a, bb) {
+            return segDist(p.x, p.y, a[0], a[1], bb[0], bb[1]) <= tol;
+          });
+        } else { // traditional
+          runs = splitByPoints(pts, function (pt) {
+            var qx = pt[0] - p.x, qy = pt[1] - p.y;
+            return qx * qx + qy * qy <= eraserSize * eraserSize;
+          });
+        }
+        if (!runs) { out.push(it); return; }
+        changedAny = true;
+        runs.forEach(function (run) {
+          var c = MPStore.deepCopy(it);
+          c.points = run;
+          out.push(c);
+        });
+      });
+      if (changedAny) {
+        lay.items = out;
+        selected = null;
+        touchEl(el);
+        paint();
+      }
     }
     $$('#sk-tools [data-tool]', main).forEach(function (b) {
       b.addEventListener('click', function () { tool = b.getAttribute('data-tool'); draw(); });
@@ -2343,6 +2826,19 @@
       MPStore.touch();
       paintPressBtn();
     });
+    var smoothSel = $('#sk-smooth', main), stabSel = $('#sk-stab', main);
+    smoothSel.value = String(smoothLevel);
+    stabSel.value = String(stabLevel);
+    smoothSel.addEventListener('change', function () {
+      smoothLevel = parseInt(smoothSel.value, 10) || 0;
+      ws().settings.sketchSmooth = smoothLevel;
+      MPStore.touch();
+    });
+    stabSel.addEventListener('change', function () {
+      stabLevel = parseInt(stabSel.value, 10) || 0;
+      ws().settings.sketchStab = stabLevel;
+      MPStore.touch();
+    });
     $('#sk-color', main).addEventListener('change', function (e) { color = e.target.value; });
     $('#sk-undo', main).addEventListener('click', function () {
       if (!undoStack.length) return;
@@ -2356,9 +2852,22 @@
       data.layers = JSON.parse(redoStack.pop());
       selected = null; changed();
     });
-    $('#sk-zin', main).addEventListener('click', function () { view.z = Math.min(3, view.z * 1.2); draw(); });
-    $('#sk-zout', main).addEventListener('click', function () { view.z = Math.max(0.4, view.z / 1.2); draw(); });
-    $('#sk-zfit', main).addEventListener('click', function () { view = { z: 1, ox: 0, oy: 0 }; draw(); });
+    $('#sk-zin', main).addEventListener('click', function () { view.z = Math.min(3, view.z * 1.2); paint(); });
+    $('#sk-zout', main).addEventListener('click', function () { view.z = Math.max(0.2, view.z / 1.2); paint(); });
+    $('#sk-zfit', main).addEventListener('click', function () { view = { z: 1, ox: 0, oy: 0 }; paint(); });
+    $('#sk-toolsside', main).addEventListener('change', function (e) {
+      ws().settings.toolsSide = e.target.value;
+      MPStore.touch();
+      var body = $('.sketch-body', main);
+      if (body) body.classList.toggle('tools-right', e.target.value === 'right');
+      paint();
+    });
+    $('#sk-unit', main).addEventListener('change', function (e) {
+      var v = parseFloat(e.target.value);
+      data.unitMm = (!isNaN(v) && v > 0) ? v : 10;
+      e.target.value = data.unitMm;
+      touchEl(el); paint();
+    });
     $('#sk-template', main).addEventListener('change', function (e) { data.template = e.target.value; changed(); });
     $('#sk-scale', main).addEventListener('change', function (e) { data.scaleMode = e.target.value; changed(); });
     $('#sk-scaletxt', main).addEventListener('change', function (e) {
@@ -2376,7 +2885,8 @@
       (function () {
         var realCtx = ctx;
         // drawGrid/drawItem take a context argument, so render manually:
-        drawGrid(c2, 2);
+        // Export always renders the original sheet region.
+        drawGrid(c2, 2, 0, 0, W, H);
         data.layers.forEach(function (lay) {
           if (!lay.visible) return;
           (lay.items || []).forEach(function (it) { drawItem(c2, it); });
@@ -2414,9 +2924,17 @@
         } else { downloadBlob(blob, 'sketch.png'); toast('Image downloaded.'); }
       }, 'image/png');
     });
-    var onResize = function () { draw(); };
+    var onResize = function () { paint(); };
     window.addEventListener('resize', onResize);
-    ui.editorCleanup = function () { window.removeEventListener('resize', onResize); };
+    // The canvas box is fluid: refit + repaint whenever it changes size
+    // (panels opening/closing, panel drag-resize, inspector toggling).
+    var canvasBox = $('.sketch-canvas-box', main);
+    var ro = (window.ResizeObserver && canvasBox) ? new ResizeObserver(function () { paint(); }) : null;
+    if (ro) ro.observe(canvasBox);
+    ui.editorCleanup = function () {
+      window.removeEventListener('resize', onResize);
+      if (ro) ro.disconnect();
+    };
     draw();
   };
 

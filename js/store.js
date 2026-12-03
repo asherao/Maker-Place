@@ -26,6 +26,7 @@
   function defaultSettings() {
     return {
       theme: 'dark', fontSize: 100, linkHandling: 'external',
+      panelWidth: 292, inspectorSide: 'right', toolsSide: 'left',
       privacy: {
         pin: null,
         browser: 'enabled',      // enabled | allowlist | disabled | disabled_pin
