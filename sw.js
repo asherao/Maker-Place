@@ -1,5 +1,5 @@
 /* Maker Place service worker — caches the app shell for offline use. */
-var CACHE = 'maker-place-v1';
+var CACHE = 'maker-place-v2';
 var SHELL = [
   './',
   'index.html',

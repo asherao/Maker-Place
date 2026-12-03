@@ -1878,6 +1878,18 @@
     var selected = null; // {layerId, index}
     var undoStack = [], redoStack = [];
     var drawing = null, dragStart = null, moveOff = null, panning = null;
+    var pressureOn = ws().settings.sketchPressure !== false;
+    function pressFactor(e) {
+      if (!pressureOn) return 1;
+      var pr = (e && e.pressure && e.pressure > 0) ? e.pressure : 0.6;
+      return 0.5 + pr;
+    }
+    function fitFont(c, text, maxW, startPx, weight) {
+      var px = startPx;
+      var set = function () { c.font = (weight ? weight + ' ' : '') + px + 'px system-ui'; };
+      set();
+      while (px > 9 && c.measureText(text).width > maxW) { px -= 1; set(); }
+    }
 
     main.innerHTML = editorHead(el) +
       '<div class="sketch-wrap">' +
@@ -1887,6 +1899,7 @@
       }).join('') +
       '<span class="sep"></span><label style="margin:0">Thickness</label>' +
       '<input type="number" id="sk-thick" class="narrow" min="1" max="20" step="0.5" value="2">' +
+      '<button class="small" id="sk-pressure"></button>' +
       '<select id="sk-color"><option value="#2b2f36">Black</option><option value="#2456c8">Blue</option>' +
       '<option value="#c22f1d">Red</option><option value="#1e7a1e">Green</option><option value="#8a6100">Brown</option></select>' +
       '<span class="sep"></span><button class="small" id="sk-undo">Undo</button><button class="small" id="sk-redo">Redo</button>' +
@@ -1957,11 +1970,17 @@
       c.save();
       if (it.kind === 'stroke') {
         c.strokeStyle = it.tool === 'highlight' ? 'rgba(232,200,50,0.55)' : it.color;
-        c.lineWidth = it.width * (it.tool === 'highlight' ? 3 : 1);
         c.lineJoin = 'round'; c.lineCap = 'round';
-        c.beginPath();
-        it.points.forEach(function (pt, i) { if (i === 0) c.moveTo(pt[0], pt[1]); else c.lineTo(pt[0], pt[1]); });
-        c.stroke();
+        var hmul = it.tool === 'highlight' ? 3 : 1, pts = it.points || [];
+        function pf(pt) { return (pt && pt[2] != null) ? pt[2] : 1; }
+        if (pts.length === 1) {
+          c.fillStyle = c.strokeStyle;
+          c.beginPath(); c.arc(pts[0][0], pts[0][1], Math.max(0.4, it.width * pf(pts[0]) * hmul / 2), 0, 7); c.fill();
+        }
+        for (var si = 1; si < pts.length; si++) {
+          c.lineWidth = Math.max(0.3, it.width * ((pf(pts[si - 1]) + pf(pts[si])) / 2) * hmul);
+          c.beginPath(); c.moveTo(pts[si - 1][0], pts[si - 1][1]); c.lineTo(pts[si][0], pts[si][1]); c.stroke();
+        }
       } else if (it.kind === 'shape') {
         c.strokeStyle = it.color; c.lineWidth = it.width || 2;
         c.beginPath();
@@ -2032,11 +2051,13 @@
       c.strokeStyle = '#2b2f36'; c.fillStyle = '#2b2f36'; c.lineWidth = 1.4;
       c.strokeRect(bx, by, 308, 68);
       c.beginPath(); c.moveTo(bx, by + 34); c.lineTo(bx + 308, by + 34); c.stroke();
-      c.font = '700 13px system-ui'; c.textAlign = 'left';
+      c.textAlign = 'left';
       var home = el.home === 'idea' ? 'Idea' : ((ws().projects[el.home] || {}).name || 'Project');
+      fitFont(c, home + ' — ' + (data.titleBlock.sheet || el.title), 292, 13, '700');
       c.fillText(home + ' — ' + (data.titleBlock.sheet || el.title), bx + 8, by + 21);
-      c.font = '12px system-ui';
       var scaleTxt = data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1');
+      fitFont(c, 'Scale: ' + scaleTxt + '   Rev: ' + (data.titleBlock.rev || el.version) +
+        '   ' + new Date().toLocaleDateString(), 292, 12, '');
       c.fillText('Scale: ' + scaleTxt + '   Rev: ' + (data.titleBlock.rev || el.version) +
         '   ' + new Date().toLocaleDateString(), bx + 8, by + 55);
       if (data.scaleMode === 'NTS') {
@@ -2198,7 +2219,7 @@
       if (tool === 'pen' || tool === 'highlight') {
         if (lay.locked) { toast('Layer is locked.'); return; }
         pushUndo();
-        drawing = { kind: 'stroke', tool: tool === 'highlight' ? 'highlight' : 'pen', color: color, width: thickness, points: [[p.x, p.y]] };
+        drawing = { kind: 'stroke', tool: tool === 'highlight' ? 'highlight' : 'pen', color: color, width: thickness, points: [[p.x, p.y, pressFactor(e)]] };
         lay.items.push(drawing);
       } else if (tool === 'eraser') {
         if (lay.locked) return;
@@ -2245,10 +2266,8 @@
       }
       if (drawing) {
         var last = drawing.points[drawing.points.length - 1];
-        var pr = (e.pressure && e.pressure > 0) ? e.pressure : 0.6;
         if (Math.abs(p.x - last[0]) + Math.abs(p.y - last[1]) > 1.2) {
-          drawing.points.push([p.x, p.y]);
-          drawing.width = thickness * (0.5 + pr);
+          drawing.points.push([p.x, p.y, pressFactor(e)]);
           draw();
         }
       } else if (dragStart && (tool === 'shape' || tool === 'dim')) {
@@ -2265,7 +2284,7 @@
           var dx = p.x - moveOff.x, dy = p.y - moveOff.y;
           var o = moveOff.orig;
           if (it.kind === 'stroke') {
-            it.points = o.points.map(function (pt) { return [pt[0] + dx, pt[1] + dy]; });
+            it.points = o.points.map(function (pt) { var np = [pt[0] + dx, pt[1] + dy]; if (pt[2] != null) np.push(pt[2]); return np; });
           } else if (it.kind === 'label') { it.x = o.x + dx; it.y = o.y + dy; }
           else { it.x = o.x + dx; it.y = o.y + dy; }
           draw();
@@ -2312,6 +2331,18 @@
     $('#sk-thick', main).addEventListener('change', function (e) {
       thickness = Math.max(0.5, parseFloat(e.target.value) || 2);
     });
+    var pressBtn = $('#sk-pressure', main);
+    function paintPressBtn() {
+      pressBtn.textContent = 'Pressure: ' + (pressureOn ? 'On' : 'Off');
+      pressBtn.classList.toggle('toggle-on', pressureOn);
+    }
+    paintPressBtn();
+    pressBtn.addEventListener('click', function () {
+      pressureOn = !pressureOn;
+      ws().settings.sketchPressure = pressureOn;
+      MPStore.touch();
+      paintPressBtn();
+    });
     $('#sk-color', main).addEventListener('change', function (e) { color = e.target.value; });
     $('#sk-undo', main).addEventListener('click', function () {
       if (!undoStack.length) return;
@@ -2354,10 +2385,11 @@
         c2.save(); c2.strokeStyle = '#2b2f36'; c2.fillStyle = '#2b2f36'; c2.lineWidth = 1.4;
         c2.strokeRect(bx, by, 308, 68);
         c2.beginPath(); c2.moveTo(bx, by + 34); c2.lineTo(bx + 308, by + 34); c2.stroke();
-        c2.font = '700 13px system-ui';
         var home = el.home === 'idea' ? 'Idea' : ((ws().projects[el.home] || {}).name || 'Project');
+        fitFont(c2, home + ' — ' + (data.titleBlock.sheet || el.title), 292, 13, '700');
         c2.fillText(home + ' — ' + (data.titleBlock.sheet || el.title), bx + 8, by + 21);
-        c2.font = '12px system-ui';
+        fitFont(c2, 'Scale: ' + (data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1')) +
+          '   Rev: ' + (data.titleBlock.rev || el.version) + '   ' + new Date().toLocaleDateString(), 292, 12, '');
         c2.fillText('Scale: ' + (data.scaleMode === 'NTS' ? 'NOT TO SCALE' : (data.titleBlock.scale || '1:1')) +
           '   Rev: ' + (data.titleBlock.rev || el.version) + '   ' + new Date().toLocaleDateString(), bx + 8, by + 55);
         if (data.scaleMode === 'NTS') { c2.font = '800 17px system-ui'; c2.strokeRect(8, 8, 168, 30); c2.fillText('NOT TO SCALE', 18, 30); }
