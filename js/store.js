@@ -35,6 +35,7 @@
       sketchSmooth: 0,           // pen smoothing, 0–10 (Queue #3 scale)
       sketchStab: 0,             // pen stabilizer, 0–10 (string = value × 4 world units)
       gestureInertia: true,      // two-finger pan glides to a stop after release
+      inkMode: false,            // Boox-style: plain fast live stroke, full render on pen-up
       customConverters: [],      // [{id, name, from, to, factor}] for the Conv panel
       privacy: {
         pin: null,

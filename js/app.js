@@ -49,7 +49,7 @@
   /* App release version — single source of truth. Shown at the bottom of
      Settings (with the build date) and bumped once per pushed build:
      V1 was 1.0, Queue #1 1.1, Queue #2 1.2, this Queue #3 build is 1.3.0. */
-  var VERSION = '1.3.0';
+  var VERSION = '1.3.1';
   var BUILD_DATE = 'Dec 3, 2026';
 
   var ui = {
@@ -2534,6 +2534,11 @@
     // below which pressure counts as 0, a ramp curve (soft/normal/firm),
     // and a gain on the pressure contribution. Applied at capture time;
     // existing strokes keep the factors they were drawn with.
+    // Ink mode: the live stroke renders as a plain fast polyline (no
+    // pressure widths, no smoothing, no predicted tail) and the full
+    // rendering only happens when the stroke commits on pen-up — the
+    // Boox Notes trick. Capture is identical either way.
+    var inkMode = ws().settings.inkMode === true;
     var pressGate = Math.min(0.4, Math.max(0, parseFloat(ws().settings.sketchGate) || 0));
     var pressRamp = ws().settings.sketchRamp || 'normal';
     var pressGain = Math.min(1.5, Math.max(0.5, parseFloat(ws().settings.sketchGain) || 1));
@@ -3012,6 +3017,7 @@
         };
         box.innerHTML = thickHTML() + colorHTML() +
           segHTML('Pressure', 'pressure', [['on', 'On'], ['off', 'Off']], pressureOn ? 'on' : 'off') +
+          segHTML('Ink', 'ink', [['off', 'Off'], ['on', 'On']], inkMode ? 'on' : 'off') +
           scaleRow('Smooth', 'pp-smooth', smoothLevel) +
           scaleRow('Stabilizer', 'pp-stab', stabLevel) +
           segHTML('Ramp', 'ramp', [['soft', 'Soft'], ['normal', 'Normal'], ['firm', 'Firm']], pressRamp) +
@@ -3024,10 +3030,14 @@
           '<p class="muted pp-help">Gate: the lightest press that counts. Higher = faint touches are ignored, so lines start clean.<br>' +
           'Gain: how fast line width grows with pressure. Higher = thicker lines with less press.<br>' +
           'Ramp: Soft reaches full width sooner; Firm needs a harder press.<br>' +
-          'Smooth and Stabilizer run 0–10: 0 is off, 10 is the strongest.</p>';
+          'Smooth and Stabilizer run 0–10: 0 is off, 10 is the strongest.<br>' +
+          'Ink: while you draw you get a plain fast line; pressure and smoothing render when you lift the pen.</p>';
         bindThickColor(box);
         bindSeg(box, 'pressure', function (v) {
           pressureOn = v === 'on'; ws().settings.sketchPressure = pressureOn; MPStore.touch();
+        });
+        bindSeg(box, 'ink', function (v) {
+          inkMode = v === 'on'; ws().settings.inkMode = inkMode; MPStore.touch();
         });
         var bindScale = function (id, apply, save) {
           var rg = $('#' + id, box), nm = $('#' + id + '-n', box);
@@ -3271,6 +3281,35 @@
       bctx.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
       bctx.drawImage(canvas, 0, 0);
     }
+    /* Ink mode's live stroke: one plain polyline through the captured
+       points — fixed width, round caps/joins, no pressure, no smoothing,
+       no predicted tail. Deliberately the cheapest thing that tracks the
+       pen; the real rendering happens once, at pen-up. */
+    function drawInkStroke(c) {
+      var pts = drawing.points || [];
+      if (!pts.length) return;
+      c.save();
+      c.lineJoin = 'round'; c.lineCap = 'round';
+      if (drawing.tool === 'highlight') {
+        c.strokeStyle = 'rgba(232,200,50,0.55)';
+        c.lineWidth = Math.max(0.3, drawing.width * 3);
+      } else {
+        c.strokeStyle = drawing.color;
+        var unit = canvas.width / W;
+        // ~60% of the set thickness, and never under one device pixel.
+        c.lineWidth = Math.max(drawing.width * 0.6, 1 / (unit * view.z));
+      }
+      if (pts.length === 1) {
+        c.fillStyle = c.strokeStyle;
+        c.beginPath(); c.arc(pts[0][0], pts[0][1], c.lineWidth / 2, 0, 7); c.fill();
+      } else {
+        c.beginPath();
+        c.moveTo(pts[0][0], pts[0][1]);
+        for (var i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+        c.stroke();
+      }
+      c.restore();
+    }
     function paintLive() {
       if (!drawing) return;
       if (!baseCanvas || baseCanvas.width !== canvas.width || baseCanvas.height !== canvas.height) {
@@ -3282,6 +3321,7 @@
       var vcos = Math.cos(view.rot), vsin = Math.sin(view.rot);
       ctx.setTransform(unit * view.z * vcos, unit * view.z * vsin,
         -unit * view.z * vsin, unit * view.z * vcos, unit * view.tx, unit * view.ty);
+      if (inkMode) { drawInkStroke(ctx); return; }
       drawItem(ctx, drawing);
       if (predictedPts.length && drawing.points.length) {
         // Predicted tail: drawn at reduced alpha, replaced by real
@@ -3610,7 +3650,7 @@
           if (ce && ce.length) evs = ce;
         }
         for (var ei = 0; ei < evs.length; ei++) feedPoint(evs[ei]);
-        if (e.getPredictedEvents) {
+        if (!inkMode && e.getPredictedEvents) {
           var pe = e.getPredictedEvents() || [];
           predictedPts = pe.map(function (ev) {
             var wp = toWorld(ev);
