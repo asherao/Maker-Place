@@ -36,6 +36,8 @@
       sketchStab: 0,             // pen stabilizer, 0–10 (string = value × 4 world units)
       gestureInertia: true,      // two-finger pan glides to a stop after release
       inkMode: false,            // Boox-style: plain fast live stroke, full render on pen-up
+      ctrlTab: true,             // Ctrl+Tab cycles app tabs (Queue #4); off = the browser keeps the keys
+      sketch: null,              // remembered sketch workspace setup (Queue #4 item 6); null until first saved
       customConverters: [],      // [{id, name, from, to, factor}] for the Conv panel
       privacy: {
         pin: null,

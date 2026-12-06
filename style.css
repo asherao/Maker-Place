@@ -89,11 +89,12 @@ a { color: var(--accent); }
 
 /* Workbench layout is a grid; the rail position (Settings: left/right)
    and the inspector side pick the template. The rail and its open panel
-   are ALWAYS adjacent; the inspector sits at the far edge of the main
-   content on its chosen side, never between the panel and the content:
+   are ALWAYS adjacent at the window edge; the inspector (Properties)
+   sits immediately beside the main area on its chosen side — never
+   outboard of the rail, never between the rail and its panel:
      rail L, insp R: rail panel main insp
-     rail L, insp L: insp rail panel main
-     rail R, insp R: main panel rail insp
+     rail L, insp L: rail panel insp main
+     rail R, insp R: main insp panel rail
      rail R, insp L: insp main panel rail
    Hidden panel/inspector collapse their auto track to zero. */
 #workbench {
@@ -102,13 +103,19 @@ a { color: var(--accent); }
   grid-template-rows: minmax(0, 1fr);
   grid-template-areas: "rail panel main insp";
 }
+/* Queue #4: Properties always sits immediately beside the main area,
+   on whichever side it is set to — the rail and its panel stay together
+   at the window edge, so Properties never lands outboard of the rail
+   and never between the rail and its panel.
+     rail L, insp L: rail panel insp main
+     rail R, insp R: main insp panel rail */
 #workbench.insp-left {
   grid-template-columns: auto auto auto minmax(0, 1fr);
-  grid-template-areas: "insp rail panel main";
+  grid-template-areas: "rail panel insp main";
 }
 #workbench.rail-right {
   grid-template-columns: minmax(0, 1fr) auto auto auto;
-  grid-template-areas: "main panel rail insp";
+  grid-template-areas: "main insp panel rail";
 }
 #workbench.rail-right.insp-left {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
@@ -118,7 +125,12 @@ a { color: var(--accent); }
 #workbench > #panel { grid-area: panel; }
 #workbench > #main { grid-area: main; }
 #workbench > #inspector { grid-area: insp; }
-#workbench.insp-left > #inspector { border-left: none; border-right: 1px solid var(--line); }
+/* Properties beside the main area has a divider on both sides, except
+   when it is the outermost element (rail right + inspector left),
+   where the window edge needs no border. */
+#workbench.insp-left > #inspector { border-right: 1px solid var(--line); }
+#workbench.rail-right > #inspector { border-right: 1px solid var(--line); }
+#workbench.rail-right.insp-left > #inspector { border-left: none; }
 #rail {
   width: var(--rail-w); background: var(--surface); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; align-items: stretch; padding: 0.4rem 0.3rem; gap: 0.3rem;
@@ -222,11 +234,17 @@ input[type="range"].mini { width: 90px; padding: 0; }
 html[data-theme="eink"] .calc-keys button.op { color: #000; border-color: #000; }
 
 /* checklist manual reorder */
+#cl-items { position: relative; }
 .cl-row { transition: transform 0.18s ease; }
 .cl-drag { cursor: grab; touch-action: none; padding: 0.1rem 0.4rem; flex: none; }
 .cl-row.cl-dragging {
-  transition: none; position: relative; z-index: 3; opacity: 0.92;
+  transition: none; z-index: 3; opacity: 0.92;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+/* the placeholder that holds the dragged row's layout slot */
+.cl-ph {
+  border: 1px dashed var(--line); border-radius: var(--radius);
+  background: var(--surface2); opacity: 0.55;
 }
 
 /* floating (broken-out) tool windows */
@@ -335,6 +353,31 @@ canvas.sketch { display: block; width: 100%; height: 100%; touch-action: none; }
 }
 .sk-rotchip.subtle { opacity: 0.55; box-shadow: none; }
 .sk-rotchip.snapped { background: var(--sel-bg); color: var(--sel-text); border-color: var(--sel-bg); }
+/* Rotation lock sits with the angle chip: lock at the corner, the chip
+   just left of it. */
+#sk-rotchip { right: 58px; }
+.sk-rotlock { right: 8px; cursor: pointer; }
+.sk-rotlock.toggle-on { background: var(--sel-bg); color: var(--sel-text); border-color: var(--sel-bg); }
+/* inline text editor over the canvas (Text tool) */
+.sk-textedit {
+  position: absolute; z-index: 6; min-width: 120px; max-width: 60%;
+  background: var(--surface); color: var(--text); border: 1px dashed var(--accent);
+  border-radius: 4px; padding: 2px 4px; font-family: system-ui; font-weight: 600;
+  line-height: 1.25; resize: both; overflow: hidden; transform-origin: top left;
+}
+/* dimension measurement-suggestion dropdown (sel bar) */
+#sk-selbar .toolbar { position: relative; }
+.sk-suggest {
+  position: absolute; z-index: 30; min-width: 220px; max-width: 320px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); overflow: hidden;
+}
+.sk-suggest button {
+  display: block; width: 100%; text-align: left; border: none; border-radius: 0;
+  background: var(--surface); padding: 0.35rem 0.55rem; font-size: 0.88em;
+}
+.sk-suggest button:hover, .sk-suggest button.active { background: var(--surface2); }
+.sk-suggest .muted { font-size: 0.85em; }
 .layer-row { display: flex; gap: 0.35rem; align-items: center; padding: 0.25rem 0; }
 .layer-row.active { font-weight: 700; }
 input[type="number"].narrow { width: 76px; }

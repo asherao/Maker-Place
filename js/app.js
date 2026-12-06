@@ -49,7 +49,7 @@
   /* App release version — single source of truth. Shown at the bottom of
      Settings (with the build date) and bumped once per pushed build:
      V1 was 1.0, Queue #1 1.1, Queue #2 1.2, this Queue #3 build is 1.3.0. */
-  var VERSION = '1.3.2';
+  var VERSION = '1.4.0';
   var BUILD_DATE = 'Dec 6, 2026';
 
   var ui = {
@@ -1337,6 +1337,10 @@
         return '<button class="small' + ((st.railPos || 'left') === o[0] ? ' toggle-on' : '') +
           '" data-railpos="' + o[0] + '">' + o[1] + '</button>';
       }).join('') + '</div>' +
+      '<label>Ctrl+Tab cycles app tabs</label><div class="row">' +
+      '<button class="small' + (st.ctrlTab !== false ? ' toggle-on' : '') + '" data-ctrltab="on">On</button>' +
+      '<button class="small' + (st.ctrlTab === false ? ' toggle-on' : '') + '" data-ctrltab="off">Off</button></div>' +
+      '<p class="muted">Off hands Ctrl+Tab back to the browser (it switches browser tabs instead of app tabs).</p>' +
       '<p class="muted">For left-handed use, the inspector can sit on the left; in a sketch, the tool bar can be mirrored to the right from its own top row. The Projects and Ideas panels resize by dragging their free edge.</p>' +
       '<h3>Storage</h3>' +
       '<p class="muted" id="set-storage-mode"></p>' +
@@ -1377,6 +1381,11 @@
     $$('[data-railpos]', p).forEach(function (b) {
       b.addEventListener('click', function () {
         st.railPos = b.getAttribute('data-railpos'); applyTheme(); MPStore.touch(); renderSettingsPanel(p);
+      });
+    });
+    $$('[data-ctrltab]', p).forEach(function (b) {
+      b.addEventListener('click', function () {
+        st.ctrlTab = b.getAttribute('data-ctrltab') !== 'off'; MPStore.touch(); renderSettingsPanel(p);
       });
     });
     var fb = $('#set-folder', p);
@@ -2046,79 +2055,113 @@
       if (txt) txt.textContent = c.done + ' of ' + c.total + ' checked';
     }
     /* Manual reorder: drag by the ⠿ handle.
-       Glitch fixes (Queue #3): the previous version (a) measured FLIP
-       deltas from getBoundingClientRect() while earlier FLIP transforms
-       were still animating, so the "old" positions it inverted from were
-       mid-flight and errors compounded into jitter/oscillation at slot
-       boundaries; (b) cleared the dragged row's transform AFTER removing
-       the .cl-dragging class that disables its transition, so on drop the
-       row animated a spurious slide back to its slot; and (c) finished
-       with a full editor draw(), rebuilding every row node and killing
-       the settle — the visible flash.
-       Now: crossing decisions use offsetTop/offsetHeight only (layout
-       values that transforms can never pollute, so a stationary pointer
-       has a stable target and each boundary is crossed exactly once);
-       FLIP snapshots are taken with sibling transforms cleared and a
-       forced reflow, so deltas are measured from true layout positions;
-       and drop writes the data order from the DOM as it stands, with no
-       re-render at all. */
+       Queue #4 root cause of the "flying" item: the Queue #3 version
+       kept the dragged row IN normal flow and, on each boundary
+       crossing, re-inserted the row itself into its new slot and
+       corrected the follow-transform with `dy -= (newTop - oldTop)`.
+       But `dy` was recomputed from scratch at the top of every
+       pointermove (`dy = ev.clientY - startY`), so the correction
+       survived only for the remainder of that one event. On the next
+       event the transform snapped back by exactly one row height, the
+       crossing test (fed by the same uncorrected dy) flipped, and the
+       row was re-inserted into the previous slot — an oscillation that
+       reads on a real device as the item flying away from the finger.
+       The in-flow re-insertion also reflowed the whole list on every
+       crossing, shifting every sibling's layout mid-gesture.
+       Now (placeholder drag): at drag start a same-height placeholder
+       takes the row's layout slot and the row leaves the flow
+       (position:absolute, pinned to its slot top, following the pointer
+       by transform only). Layout positions of everything else are then
+       frozen for the whole drag — the placeholder is the only node that
+       ever moves, only when the pointer centre crosses a sibling
+       midpoint, and siblings FLIP from snapshots taken with transforms
+       cleared + a forced reflow. The follow transform is a pure
+       function of the pointer delta, recomputed identically on every
+       event, so there is no correction term to lose. On drop the row
+       goes back into the placeholder's slot, every inline drag style is
+       cleared while .cl-dragging (transition:none) is still applied,
+       and the data order is committed from the DOM with NO re-render. */
     function startClDrag(e, row, handle) {
       e.preventDefault();
       if (handle.setPointerCapture) { try { handle.setPointerCapture(e.pointerId); } catch (err) {} }
       var box = row.parentNode;
-      var startY = e.clientY, dy = 0;
+      var startY = e.clientY;
+      var startTop = row.offsetTop;   // #cl-items is position:relative, so offsets are box-local
+      var rowH = row.offsetHeight;
+      var rowW = row.offsetWidth;
+      var mb = parseFloat((window.getComputedStyle ? getComputedStyle(row).marginBottom : '') || '0') || 0;
+      var ph = document.createElement('div');
+      ph.className = 'cl-ph';
+      ph.style.height = rowH + 'px';
+      ph.style.marginBottom = mb + 'px';
+      box.insertBefore(ph, row);
       row.classList.add('cl-dragging');
+      row.style.position = 'absolute';
+      row.style.left = '0';
+      row.style.top = startTop + 'px';
+      row.style.width = rowW + 'px';
+      row.style.marginBottom = '0';
+      row.style.transform = 'translateY(0px)';
       function visibleRows() {
-        return $$('.cl-row', box).filter(function (r) { return r.style.display !== 'none'; });
+        return $$('.cl-row', box).filter(function (r) { return r !== row && r.style.display !== 'none'; });
       }
       function move(ev) {
         ev.preventDefault();
-        dy = ev.clientY - startY;
-        var center = row.offsetTop + dy + row.offsetHeight / 2;
-        var others = visibleRows().filter(function (r) { return r !== row; });
+        var dy = ev.clientY - startY;
+        row.style.transform = 'translateY(' + dy + 'px)';
+        var center = startTop + dy + rowH / 2;
+        var others = visibleRows();
         var before = null;
         for (var i = 0; i < others.length; i++) {
           if (center < others[i].offsetTop + others[i].offsetHeight / 2) { before = others[i]; break; }
         }
-        if (before !== row.nextElementSibling && before !== row) {
-          // Snapshot true layout tops: kill any in-flight FLIP transforms
-          // first (with transitions off), then force a reflow.
+        // The placeholder's current slot, ignoring the out-of-flow
+        // dragged row that still sits in the DOM wherever it started.
+        var curBefore = null, sib = ph.nextElementSibling;
+        while (sib) {
+          if (sib !== row && sib.classList && sib.classList.contains('cl-row') && sib.style.display !== 'none') { curBefore = sib; break; }
+          sib = sib.nextElementSibling;
+        }
+        var wantBefore = before; // node the placeholder should precede (null = end)
+        if (wantBefore !== curBefore) {
+          // FLIP the siblings around the placeholder's move: snapshot
+          // true layout tops with transforms cleared and a forced
+          // reflow, move the placeholder, invert, then play.
           others.forEach(function (r) { r.style.transition = 'none'; r.style.transform = ''; });
           void box.offsetHeight;
           var tops = {};
           others.forEach(function (r) { tops[r.getAttribute('data-i')] = r.getBoundingClientRect().top; });
-          var oldTop = row.offsetTop;
-          if (before) box.insertBefore(row, before); else box.appendChild(row);
-          dy -= (row.offsetTop - oldTop); // keep the row under the pointer
+          if (wantBefore) box.insertBefore(ph, wantBefore); else box.appendChild(ph);
           others.forEach(function (r) {
             var old = tops[r.getAttribute('data-i')];
             if (old == null) return;
             var d = old - r.getBoundingClientRect().top;
-            if (d) {
-              r.style.transform = 'translateY(' + d + 'px)';
-              void r.getBoundingClientRect();
-              r.style.transition = '';
-              r.style.transform = '';
-            } else {
-              r.style.transition = '';
-            }
+            if (d) r.style.transform = 'translateY(' + d + 'px)';
           });
+          void box.offsetHeight;
+          others.forEach(function (r) { r.style.transition = ''; r.style.transform = ''; });
         }
-        row.style.transform = 'translateY(' + dy + 'px)';
       }
       function up() {
         handle.removeEventListener('pointermove', move);
         handle.removeEventListener('pointerup', up);
         handle.removeEventListener('pointercancel', up);
-        // Clear the transform while the no-transition drag class is still
-        // on, then remove the class: no slide-home animation, no flash.
+        // The row returns to the placeholder's slot; every inline drag
+        // style is cleared while the no-transition class is still on,
+        // so nothing can animate a slide home.
+        box.insertBefore(row, ph);
+        box.removeChild(ph);
+        $$('.cl-row', box).forEach(function (r) { r.style.transition = ''; r.style.transform = ''; });
         row.style.transform = '';
+        row.style.position = ''; row.style.left = ''; row.style.top = '';
+        row.style.width = ''; row.style.marginBottom = '';
         void row.offsetHeight;
         row.classList.remove('cl-dragging');
         // The DOM already shows the final order — just persist it. The
         // visible rows' new sequence goes into the slots the visible
         // items occupied, so filter-hidden items keep their places.
-        var visIdx = visibleRows().map(function (r) { return parseInt(r.getAttribute('data-i'), 10); });
+        var visRows = $$('.cl-row', box).filter(function (r) { return r.style.display !== 'none'; });
+        var visIdx = visRows.map(function (r) { return parseInt(r.getAttribute('data-i'), 10); });
         var slots = visIdx.slice().sort(function (a, b) { return a - b; });
         var items = el.data.items, rebuilt = items.slice();
         visIdx.forEach(function (oldIdx, k) { rebuilt[slots[k]] = items[oldIdx]; });
@@ -2644,10 +2687,55 @@
   EDITORS.sketch = function (main, el) {
     var W = 960, H = 660;
     var data = el.data;
-    var tool = 'pen', thickness = 2, color = '#2b2f36';
-    var shapeKind = 'rectangle', equalLock = false, sizeMode = 'edge', sizeVal = '';
-    var dimDir = 'h'; // dimension direction: 'h' horizontal lock, 'v' vertical lock, 'free'
-    var eraserMode = 'whole', eraserSize = 14, hoverP = null;
+    /* Remembered sketch setup (Queue #4 item 6): the whole toolbar /
+       settings-column state persists in settings.sketch and is restored
+       whenever any sketch opens. Workspaces saved before this existed
+       fall back to the legacy per-key settings (sketchPressure,
+       sketchSmooth, …), which are still written alongside so nothing
+       older breaks. Fresh workspaces start from the defaults here —
+       including pen thickness 4 (item 9). */
+    var SKDEF = {
+      tool: 'pen', thickness: 4, color: '#2b2f36', shapeKind: 'rectangle',
+      equalLock: false, sizeMode: 'edge', dimDir: 'h', eraserMode: 'whole',
+      eraserSize: 14, pressureOn: true, pressRamp: 'normal', pressGain: 1,
+      pressGate: 0, smooth: 0, stab: 0, inkMode: false,
+      selMode: 'single', rotLock: false, textSize: 16, unitMm: 0
+    };
+    var SK = (function () {
+      var s = {}, saved = ws().settings.sketch || {}, st = ws().settings;
+      Object.keys(SKDEF).forEach(function (k) { s[k] = saved[k] !== undefined ? saved[k] : SKDEF[k]; });
+      if (saved.pressureOn === undefined && st.sketchPressure !== undefined) s.pressureOn = st.sketchPressure !== false;
+      if (saved.smooth === undefined && st.sketchSmooth !== undefined) s.smooth = st.sketchSmooth;
+      if (saved.stab === undefined && st.sketchStab !== undefined) s.stab = st.sketchStab;
+      if (saved.pressGate === undefined && st.sketchGate !== undefined) s.pressGate = st.sketchGate;
+      if (saved.pressRamp === undefined && st.sketchRamp !== undefined) s.pressRamp = st.sketchRamp;
+      if (saved.pressGain === undefined && st.sketchGain !== undefined) s.pressGain = st.sketchGain;
+      if (saved.inkMode === undefined && st.inkMode !== undefined) s.inkMode = st.inkMode === true;
+      return s;
+    })();
+    function saveSketchSettings() {
+      ws().settings.sketch = {
+        tool: tool, thickness: thickness, color: color, shapeKind: shapeKind,
+        equalLock: equalLock, sizeMode: sizeMode, dimDir: dimDir,
+        eraserMode: eraserMode, eraserSize: eraserSize,
+        pressureOn: pressureOn, pressRamp: pressRamp, pressGain: pressGain,
+        pressGate: pressGate, smooth: smoothLevel, stab: stabLevel,
+        inkMode: inkMode, selMode: selMode, rotLock: rotLock,
+        textSize: textSize, unitMm: data.unitMm || 10
+      };
+      var st = ws().settings;
+      st.sketchPressure = pressureOn; st.sketchSmooth = smoothLevel; st.sketchStab = stabLevel;
+      st.sketchGate = pressGate; st.sketchRamp = pressRamp; st.sketchGain = pressGain; st.inkMode = inkMode;
+      MPStore.touch();
+    }
+    var tool = SK.tool, thickness = SK.thickness, color = SK.color;
+    var shapeKind = SK.shapeKind, equalLock = SK.equalLock === true, sizeMode = SK.sizeMode, sizeVal = '';
+    var dimDir = SK.dimDir; // dimension direction: 'h' horizontal lock, 'v' vertical lock, 'free'
+    var eraserMode = SK.eraserMode, eraserSize = SK.eraserSize, hoverP = null;
+    var selMode = SK.selMode || 'single';   // Select tool mode (item 2)
+    var rotLock = SK.rotLock === true;      // view rotation lock (item 8)
+    var textSize = SK.textSize || 16;       // Text tool font size, world units (item 5)
+    if (SK.unitMm) data.unitMm = SK.unitMm; // last-used grid unit wins (item 6)
     /* View transform (session-only, never saved into the drawing):
        screen = T + R(rot) · (z · world), T = (tx, ty) in unit space.
        Export ignores the view entirely and renders the sheet unrotated. */
@@ -2657,17 +2745,26 @@
     var gestureBlock = false; // true after a gesture until every finger lifts
     var pendingGlide = null; // pan velocity held until the last finger lifts (inertia)
     var chipTimer = null;
-    var selected = null; // {layerId, index}
+    var selected = null; // {layerId, index} — the single selection, when exactly one item is selected
+    var selRefs = [];    // every selected item (item 2 multi-selection); `selected` mirrors it at length 1
+    var marquee = null;  // in-progress box/freeform selection drag {mode, x0, y0, pts}
+    var moveGroup = null; // originals for a (possibly group) move drag
+    var textEdit = null; // open inline text editor {ref, wp, ta} (item 5)
+    function selList() { return selRefs.length ? selRefs : (selected ? [selected] : []); }
+    function setSel(refs) {
+      selRefs = refs || [];
+      selected = selRefs.length === 1 ? selRefs[0] : null;
+    }
     var undoStack = [], redoStack = [];
     var drawing = null, dragStart = null, moveOff = null, panning = null;
     var rotating = null, resizing = null; // in-progress rotate / image-resize drags
     var selGeom = null; // hit geometry for the selection handles, refreshed by paint()
     var imgCache = {};  // image source key -> {img, ok} for 'image' items
-    var pressureOn = ws().settings.sketchPressure !== false;
+    var pressureOn = SK.pressureOn !== false;
     // Smooth and Stabilizer are 0–10 scales (Queue #3). The settings were
     // migrated at boot; per-stroke smooth values are migrated just below.
-    var smoothLevel = Math.min(10, Math.max(0, parseInt(ws().settings.sketchSmooth, 10) || 0));
-    var stabLevel = Math.min(10, Math.max(0, parseInt(ws().settings.sketchStab, 10) || 0));
+    var smoothLevel = Math.min(10, Math.max(0, parseInt(SK.smooth, 10) || 0));
+    var stabLevel = Math.min(10, Math.max(0, parseInt(SK.stab, 10) || 0));
     if (!data._smoothV2) {
       // Strokes saved by older builds store smoothing as 0–3 passes.
       var SMOOTH_MIGRATE = [0, 3, 6, 10];
@@ -2704,10 +2801,10 @@
     // pressure widths, no smoothing, no predicted tail) and the full
     // rendering only happens when the stroke commits on pen-up — the
     // Boox Notes trick. Capture is identical either way.
-    var inkMode = ws().settings.inkMode === true;
-    var pressGate = Math.min(0.4, Math.max(0, parseFloat(ws().settings.sketchGate) || 0));
-    var pressRamp = ws().settings.sketchRamp || 'normal';
-    var pressGain = Math.min(1.5, Math.max(0.5, parseFloat(ws().settings.sketchGain) || 1));
+    var inkMode = SK.inkMode === true;
+    var pressGate = Math.min(0.4, Math.max(0, parseFloat(SK.pressGate) || 0));
+    var pressRamp = SK.pressRamp || 'normal';
+    var pressGain = Math.min(1.5, Math.max(0.5, parseFloat(SK.pressGain) || 1));
     var RAMP_EXP = { soft: 0.7, normal: 1, firm: 1.4 };
     function pressFactor(e) {
       if (!pressureOn) return 1;
@@ -2737,11 +2834,12 @@
       '</div>' +
       '<div class="sketch-body' + (ws().settings.toolsSide === 'right' ? ' tools-right' : '') + '">' +
       '<div class="sketch-tools-v" id="sk-tools">' +
-      ['select', 'pen', 'highlight', 'eraser', 'shape', 'dim', 'label'].map(function (t) {
+      ['select', 'pen', 'highlight', 'eraser', 'shape', 'dim', 'label', 'text'].map(function (t) {
         return '<button class="small" data-tool="' + t + '">' + t[0].toUpperCase() + t.slice(1) + '</button>';
       }).join('') +
       '</div>' +
       '<div class="sketch-main"><div class="sketch-canvas-box"><canvas class="sketch" id="sk-canvas" width="960" height="660"></canvas>' +
+      '<button id="sk-rotlock" class="sk-rotchip sk-rotlock" title="Rotation lock: two-finger twist will not rotate the view">🔓</button>' +
       '<div id="sk-rotchip" class="sk-rotchip hidden" title="View rotation — tap to reset"></div></div></div>' +
       // Tool settings column (right side, Photoshop-style): the active
       // tool's options, the selection bar, and the canvas/layer controls
@@ -2757,6 +2855,7 @@
       '<div class="row"><label style="margin:0">1 square =</label>' +
       '<input type="number" id="sk-unit" class="narrow" min="1" max="100" step="1" value="' + (data.unitMm || 10) + '"><span class="muted">mm</span></div>' +
       '<label style="margin:0"><input type="checkbox" id="sk-inertia"' + (inertiaOn ? ' checked' : '') + '> Inertia — two-finger pans glide to a stop</label>' +
+      '<label style="margin:0"><input type="checkbox" id="sk-rotlock2"' + (rotLock ? ' checked' : '') + '> Rotation lock — two-finger twist will not rotate the view</label>' +
       '<div class="row"><button class="small" id="sk-export">Export preview</button>' +
       '<button class="small" id="sk-copy">Copy image</button></div></div>' +
       '<div class="sk-set-block"><strong>Layers</strong><div id="sk-layers"></div></div>' +
@@ -2811,7 +2910,7 @@
     }
     function dimText(it) {
       if (it.ref) {
-        var r = resolveFormulaValue(it.ref);
+        var r = resolveDimRef(it.ref);
         if (r.error) return '⚠ ' + it.ref;
         return MPFormula.fmt(r.value);
       }
@@ -2820,6 +2919,184 @@
       if (it.dir === 'v') return MPFormula.fmt(Math.abs(it.h) / ppm);
       if (it.dir === 'free') return MPFormula.fmt(Math.sqrt(it.w * it.w + it.h * it.h) / ppm);
       return MPFormula.fmt(Math.abs(it.w) / ppm);
+    }
+    /* ---- parametric dimensions (Queue #4 item 7) ----
+       A dimension's reference resolves ONLY against Measurement
+       elements in the same home (the same project, or loose ideas for
+       an idea sketch) — the Fusion rule that a sketch is driven by its
+       own project's parameters. Association model: dimensions are free
+       stamps, so a dimension BINDS to the item it was placed on — at
+       creation, the topmost non-dimension item under the drag's start,
+       end or midpoint (the item gets a stable id if it lacks one, and
+       the dim stores it as boundId). A bound dim drives that item's
+       span along the dim's axis AND its own stamp span; an unbound dim
+       drives only its own span. Bindings re-apply when the sketch
+       opens (applyDimBindings) and whenever a ref is committed in the
+       selection bar, so editing a Measurement and reopening the sketch
+       resizes the geometry. A broken ref shows ⚠ (dimText) and leaves
+       geometry untouched. Values are read as millimetres, the sketch's
+       own unit. */
+    function scopedTables() {
+      return allElements().filter(function (e) { return e.type === 'measurement' && e.home === el.home; });
+    }
+    function scopedLookup() {
+      var tables = scopedTables(), results = {}, lookup = {};
+      function build() {
+        lookup = {};
+        tables.forEach(function (t) {
+          var res = results[t.id] || {};
+          (t.data.rows || []).forEach(function (r) {
+            var key = MPFormula.normKey(r.name), full = MPFormula.normKey(t.title + '.' + r.name);
+            var entry = res[key];
+            if (entry) { if (!(key in lookup)) lookup[key] = entry; lookup[full] = entry; }
+          });
+        });
+      }
+      function external(key) {
+        var e = lookup[key];
+        if (!e) return undefined;
+        if (e.error) { var err = new Error(e.error); err.code = e.code || 'unknown'; throw err; }
+        return e.value;
+      }
+      tables.forEach(function (t) { results[t.id] = MPFormula.evaluateTable(t.data.rows || [], t.title, null); });
+      build();
+      tables.forEach(function (t) { results[t.id] = MPFormula.evaluateTable(t.data.rows || [], t.title, external); });
+      build();
+      return lookup;
+    }
+    function resolveDimRef(ref) {
+      var lookup = scopedLookup();
+      try {
+        var v = MPFormula.evaluate(ref, function (name) {
+          var e = lookup[MPFormula.normKey(name)];
+          if (!e) { var err = new Error('Unknown measurement "' + name + '"'); err.code = 'unknown'; throw err; }
+          if (e.error) { var e2 = new Error(e.error); e2.code = e.code || 'unknown'; throw e2; }
+          return e.value;
+        });
+        return { value: v, error: null };
+      } catch (err) { return { value: null, error: err.message }; }
+    }
+    /* Suggestion rows for the dim value/ref inputs: every Measurement
+       row in the same project, filtered by the typed text. `ref` is the
+       bare row name, or the qualified TableTitle.row when two tables
+       in the project share a row name. */
+    function dimSuggestions(q) {
+      var lookup = scopedLookup();
+      var nq = MPFormula.normKey(q || '');
+      var counts = {};
+      scopedTables().forEach(function (t) {
+        (t.data.rows || []).forEach(function (r) {
+          var b = MPFormula.normKey(r.name); counts[b] = (counts[b] || 0) + 1;
+        });
+      });
+      var out = [];
+      scopedTables().forEach(function (t) {
+        (t.data.rows || []).forEach(function (r) {
+          var bare = MPFormula.normKey(r.name), full = MPFormula.normKey(t.title + '.' + r.name);
+          if (nq && bare.indexOf(nq) < 0 && full.indexOf(nq) < 0) return;
+          var e = lookup[bare];
+          out.push({
+            ref: counts[bare] > 1 ? (t.title + '.' + r.name) : r.name,
+            label: t.title + ' · ' + r.name + ' = ' + (e && !e.error ? MPFormula.fmt(e.value) : '⚠') + (r.unit ? ' ' + r.unit : ''),
+            value: e && !e.error ? e.value : null
+          });
+        });
+      });
+      return out;
+    }
+    function dimSpanPx(it) {
+      if (it.dir === 'v') return Math.abs(it.h);
+      if (it.dir === 'free') return Math.sqrt(it.w * it.w + it.h * it.h);
+      return Math.abs(it.w);
+    }
+    function setDimSpanPx(it, px) {
+      if (it.dir === 'v') it.h = it.h < 0 ? -px : px;
+      else if (it.dir === 'free') {
+        var cur = dimSpanPx(it) || 1, f = px / cur;
+        it.w *= f; it.h *= f;
+      } else it.w = it.w < 0 ? -px : px;
+    }
+    function findItemById(id) {
+      if (!id) return null;
+      for (var li = 0; li < data.layers.length; li++) {
+        var items = data.layers[li].items || [];
+        for (var ii = 0; ii < items.length; ii++) {
+          if (items[ii].id === id) return { item: items[ii], layerId: data.layers[li].id, index: ii };
+        }
+      }
+      return null;
+    }
+    /* Scale an item so its span along the dim's axis becomes targetPx,
+       anchored at its bbox min corner. Strokes scale their points;
+       shapes/images scale their extents. Returns true when geometry
+       actually changed. */
+    function scaleItemSpan(item, dir, targetPx, dim) {
+      if (item.kind !== 'stroke' && item.kind !== 'shape' && item.kind !== 'image') return false;
+      var b = itemBBoxRaw(item), cur;
+      if (dir === 'v') cur = b.h;
+      else if (dir === 'free') {
+        var dl = Math.sqrt(dim.w * dim.w + dim.h * dim.h) || 1;
+        var ux = dim.w / dl, uy = dim.h / dl;
+        var ps = [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]
+          .map(function (pt) { return pt[0] * ux + pt[1] * uy; });
+        cur = Math.max.apply(null, ps) - Math.min.apply(null, ps);
+      } else cur = b.w;
+      if (!cur || cur <= 0) return false;
+      var f = targetPx / cur;
+      if (Math.abs(f - 1) < 0.0001) return false;
+      if (item.kind === 'stroke') {
+        item.points = (item.points || []).map(function (pt) {
+          var nx = pt[0], ny = pt[1];
+          if (dir === 'h') nx = b.x + (pt[0] - b.x) * f;
+          else if (dir === 'v') ny = b.y + (pt[1] - b.y) * f;
+          else { nx = b.x + (pt[0] - b.x) * f; ny = b.y + (pt[1] - b.y) * f; }
+          var np = [nx, ny]; if (pt[2] != null) np.push(pt[2]); return np;
+        });
+      } else if (dir === 'h') item.w *= f;
+      else if (dir === 'v') item.h *= f;
+      else { item.w *= f; item.h *= f; }
+      return true;
+    }
+    /* Drive one dimension from its reference. Broken ref (or no ref):
+       geometry stays exactly as it was. Returns true on any change. */
+    function driveDim(it) {
+      if (!it.ref) return false;
+      var r = resolveDimRef(it.ref);
+      if (r.error || r.value == null) return false;
+      var target = r.value * (data.pxPerMm || 3), changedGeo = false;
+      var bound = it.boundId ? findItemById(it.boundId) : null;
+      if (bound && bound.item !== it) {
+        if (scaleItemSpan(bound.item, it.dir, target, it)) changedGeo = true;
+      }
+      if (Math.abs(dimSpanPx(it) - target) > 0.01) { setDimSpanPx(it, target); changedGeo = true; }
+      return changedGeo;
+    }
+    function applyDimBindings() {
+      var any = false;
+      data.layers.forEach(function (lay) {
+        (lay.items || []).forEach(function (it) {
+          if (it.kind === 'dim' && it.ref && driveDim(it)) any = true;
+        });
+      });
+      if (any) touchEl(el);
+      return any;
+    }
+    /* The bind target for a dimension drag: the topmost stroke/shape/
+       image whose bbox contains the drag's start, end or midpoint. */
+    function itemUnderForBind(pts) {
+      for (var li = data.layers.length - 1; li >= 0; li--) {
+        var L = data.layers[li]; if (!L.visible) continue;
+        for (var ii = L.items.length - 1; ii >= 0; ii--) {
+          var cand = L.items[ii];
+          if (cand.kind !== 'stroke' && cand.kind !== 'shape' && cand.kind !== 'image') continue;
+          var b = itemBBox(cand);
+          for (var k = 0; k < pts.length; k++) {
+            if (pts[k].x >= b.x - 6 && pts[k].x <= b.x + b.w + 6 &&
+                pts[k].y >= b.y - 6 && pts[k].y <= b.y + b.h + 6) return cand;
+          }
+        }
+      }
+      return null;
     }
     /* Resolve (and cache) the bitmap for an 'image' item. Folder mode
        reads the asset file through MPStore; browser mode uses the stored
@@ -2973,6 +3250,17 @@
       } else if (it.kind === 'label') {
         c.fillStyle = '#2b2f36'; c.font = '700 15px system-ui'; c.textAlign = 'left';
         c.fillText(it.text, it.x, it.y);
+      } else if (it.kind === 'text') {
+        // Free typed text (Text tool): x,y is the top-left anchor; size
+        // is the font size in world units; lines split on \n.
+        var tsize = it.size || 16;
+        c.fillStyle = it.color || '#2b2f36';
+        c.font = '600 ' + tsize + 'px system-ui';
+        c.textAlign = 'left'; c.textBaseline = 'top';
+        String(it.text || '').split('\n').forEach(function (ln, li2) {
+          c.fillText(ln, it.x, it.y + li2 * tsize * 1.25);
+        });
+        c.textBaseline = 'alphabetic';
       }
       c.restore();
     }
@@ -3015,6 +3303,16 @@
         (lay.items || []).forEach(function (it) { drawItem(ctx, it); });
       });
       selGeom = null;
+      // Every selected item gets the dashed box (multi-selection,
+      // item 2); the rotate/resize handles belong to a single selection.
+      selList().forEach(function (ref) {
+        var bit = itemAt(ref.layerId, ref.index);
+        if (!bit) return;
+        var bb = itemBBox(bit);
+        ctx.save(); ctx.strokeStyle = '#2456c8'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5 / (unit * view.z) * unit;
+        ctx.strokeRect(bb.x - 4, bb.y - 4, bb.w + 8, bb.h + 8);
+        ctx.restore();
+      });
       if (selected) {
         var it2 = itemAt(selected.layerId, selected.index);
         if (it2) {
@@ -3022,7 +3320,6 @@
           var cen = itemCenter(it2);
           var hr = 9 / (unit * view.z); // handle radius, ~constant on screen
           ctx.save(); ctx.strokeStyle = '#2456c8'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5 / (unit * view.z) * unit;
-          ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
           // Rotate handle: a circle floating above the box, joined to it.
           var hy = b.y - 4 - 26 / (unit * view.z);
           ctx.setLineDash([]);
@@ -3090,6 +3387,15 @@
           w: Math.max.apply(null, xs) - Math.min.apply(null, xs) || 4, h: Math.max.apply(null, ys) - Math.min.apply(null, ys) || 4 };
       }
       if (it.kind === 'label') return { x: it.x, y: it.y - 14, w: 90, h: 18 };
+      if (it.kind === 'text') {
+        var tsize2 = it.size || 16, tw = 0, tlines = String(it.text || '').split('\n');
+        try {
+          ctx.font = '600 ' + tsize2 + 'px system-ui';
+          tlines.forEach(function (ln) { tw = Math.max(tw, ctx.measureText(ln).width); });
+        } catch (e) { /* fall through to the estimate */ }
+        if (!tw) tw = String(it.text || '').length * tsize2 * 0.55;
+        return { x: it.x, y: it.y, w: Math.max(4, tw), h: tsize2 * 1.25 * tlines.length };
+      }
       if (it.kind === 'dim' && it.dir === 'v') {
         return { x: it.x, y: it.y, w: Math.abs(it.w), h: Math.abs(it.h) };
       }
@@ -3124,6 +3430,82 @@
     function itemCenter(it) {
       var b = itemBBoxRaw(it);
       return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+    }
+    /* ---- selection geometry (item 2) ---- */
+    function rectsIntersect(a, b) {
+      return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    }
+    function rectContains(a, b) {
+      return b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
+    }
+    function pointInPoly(x, y, poly) {
+      var inside = false;
+      for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        var xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+        if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+      }
+      return inside;
+    }
+    /* ---- inline text editing (item 5) ----
+       A textarea floats over the canvas at the tapped spot, sized to
+       the current view so the text looks the size it will be. Enter
+       commits, Shift+Enter adds a line, Escape cancels, blur commits.
+       Committing an edit with the text emptied removes the item. */
+    function closeTextEditorEl() {
+      if (textEdit && textEdit.ta && textEdit.ta.parentNode) textEdit.ta.parentNode.removeChild(textEdit.ta);
+      textEdit = null;
+    }
+    function commitTextEditor() {
+      if (!textEdit || textEdit.done) return;
+      textEdit.done = true;
+      var te = textEdit, text = te.ta.value;
+      closeTextEditorEl();
+      if (te.ref) {
+        var it = itemAt(te.ref.layerId, te.ref.index);
+        if (!it) { paint(); return; }
+        if (!text.trim()) { setSel([te.ref]); deleteSelection(); return; }
+        it.text = text;
+        touchEl(el); paint(); drawSelBar();
+      } else if (text.trim()) {
+        var lay = activeLayer();
+        pushUndo();
+        lay.items.push({ kind: 'text', x: Math.round(te.wp.x), y: Math.round(te.wp.y), text: text, size: textSize, color: color, rot: 0 });
+        setSel([{ layerId: lay.id, index: lay.items.length - 1 }]);
+        changed();
+      } else paint();
+    }
+    function cancelTextEditor() {
+      if (!textEdit) return;
+      textEdit.done = true;
+      closeTextEditorEl();
+      paint();
+    }
+    function openTextEditor(wp, ref) {
+      if (textEdit) commitTextEditor();
+      var box = $('.sketch-canvas-box', main);
+      if (!box) return;
+      var ta = document.createElement('textarea');
+      ta.className = 'sk-textedit'; ta.id = 'sk-textedit'; ta.rows = 1;
+      var u = unitFromWorld(wp.x, wp.y);
+      var scale = (canvas.clientWidth || W) / W;
+      ta.style.left = (u.x * scale) + 'px';
+      ta.style.top = (u.y * scale) + 'px';
+      var existing = ref ? itemAt(ref.layerId, ref.index) : null;
+      var sz = existing ? (existing.size || 16) : textSize;
+      ta.style.fontSize = Math.max(10, sz * view.z * scale) + 'px';
+      if (view.rot) ta.style.transform = 'rotate(' + (view.rot * 180 / Math.PI) + 'deg)';
+      ta.value = existing ? (existing.text || '') : '';
+      box.appendChild(ta);
+      textEdit = { ref: ref || null, wp: wp, ta: ta, done: false };
+      ta.addEventListener('keydown', function (e) {
+        e.stopPropagation();
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitTextEditor(); }
+        else if (e.key === 'Escape') { e.preventDefault(); cancelTextEditor(); }
+      });
+      ta.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+      ta.addEventListener('blur', function () { commitTextEditor(); });
+      ta.focus();
+      try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) {}
     }
     /* Snap an angle to the nearest 45° step when within 6° of it. */
     function snapAngle(deg) {
@@ -3164,9 +3546,10 @@
     function bindThickColor(box) {
       var th = $('#so-thick', box), co = $('#so-color', box);
       if (th) th.addEventListener('change', function (e) {
-        thickness = Math.max(0.5, parseFloat(e.target.value) || 2);
+        thickness = Math.max(0.5, parseFloat(e.target.value) || 4);
+        saveSketchSettings();
       });
-      if (co) co.addEventListener('change', function (e) { color = e.target.value; });
+      if (co) co.addEventListener('change', function (e) { color = e.target.value; saveSketchSettings(); });
     }
     function drawOpts() {
       var box = $('#sk-opts', main);
@@ -3200,10 +3583,10 @@
           'Ink: while you draw you get a plain fast line; pressure and smoothing render when you lift the pen.</p>';
         bindThickColor(box);
         bindSeg(box, 'pressure', function (v) {
-          pressureOn = v === 'on'; ws().settings.sketchPressure = pressureOn; MPStore.touch();
+          pressureOn = v === 'on'; ws().settings.sketchPressure = pressureOn; MPStore.touch(); saveSketchSettings();
         });
         bindSeg(box, 'ink', function (v) {
-          inkMode = v === 'on'; ws().settings.inkMode = inkMode; MPStore.touch();
+          inkMode = v === 'on'; ws().settings.inkMode = inkMode; MPStore.touch(); saveSketchSettings();
         });
         var bindScale = function (id, apply, save) {
           var rg = $('#' + id, box), nm = $('#' + id + '-n', box);
@@ -3219,13 +3602,13 @@
           nm.addEventListener('change', function () { set(parseFloat(nm.value), nm); save(); });
         };
         bindScale('pp-smooth', function (v) { smoothLevel = v; }, function () {
-          ws().settings.sketchSmooth = smoothLevel; MPStore.touch();
+          ws().settings.sketchSmooth = smoothLevel; MPStore.touch(); saveSketchSettings();
         });
         bindScale('pp-stab', function (v) { stabLevel = v; }, function () {
-          ws().settings.sketchStab = stabLevel; MPStore.touch();
+          ws().settings.sketchStab = stabLevel; MPStore.touch(); saveSketchSettings();
         });
         bindSeg(box, 'ramp', function (v) {
-          pressRamp = v; ws().settings.sketchRamp = v; MPStore.touch();
+          pressRamp = v; ws().settings.sketchRamp = v; MPStore.touch(); saveSketchSettings();
         });
         var gate = $('#pp-gate', box), gain = $('#pp-gain', box);
         gate.addEventListener('input', function () {
@@ -3233,14 +3616,14 @@
           $('#pp-gate-v', box).textContent = pressGate.toFixed(2);
         });
         gate.addEventListener('change', function () {
-          ws().settings.sketchGate = pressGate; MPStore.touch();
+          ws().settings.sketchGate = pressGate; MPStore.touch(); saveSketchSettings();
         });
         gain.addEventListener('input', function () {
           pressGain = parseFloat(gain.value) || 1;
           $('#pp-gain-v', box).textContent = pressGain.toFixed(1);
         });
         gain.addEventListener('change', function () {
-          ws().settings.sketchGain = pressGain; MPStore.touch();
+          ws().settings.sketchGain = pressGain; MPStore.touch(); saveSketchSettings();
         });
       } else if (tool === 'shape') {
         box.innerHTML = thickHTML() + colorHTML() + '<label style="margin:0">Stencil</label><select id="so-shape">' +
@@ -3253,9 +3636,9 @@
             return '<option value="' + o[0] + '"' + (o[0] === sizeMode ? ' selected' : '') + '>' + o[1] + '</option>';
           }).join('') + '</select>' +
           '<input type="number" id="so-size" class="narrow" placeholder="mm" value="' + esc(sizeVal) + '"><span class="muted">mm (optional — click to place at this size)</span>';
-        $('#so-shape', box).addEventListener('change', function (e) { shapeKind = e.target.value; });
-        $('#so-eq', box).addEventListener('change', function (e) { equalLock = e.target.checked; });
-        $('#so-mode', box).addEventListener('change', function (e) { sizeMode = e.target.value; });
+        $('#so-shape', box).addEventListener('change', function (e) { shapeKind = e.target.value; saveSketchSettings(); });
+        $('#so-eq', box).addEventListener('change', function (e) { equalLock = e.target.checked; saveSketchSettings(); });
+        $('#so-mode', box).addEventListener('change', function (e) { sizeMode = e.target.value; saveSketchSettings(); });
         $('#so-size', box).addEventListener('change', function (e) { sizeVal = e.target.value; });
         bindThickColor(box);
       } else if (tool === 'eraser') {
@@ -3271,10 +3654,10 @@
            eraserMode === 'segment' ? 'Click or drag over a stroke to cut the segments touched; the rest stays as separate strokes.' :
            'Drag to rub out: points inside the circle are removed and strokes split; shapes, dimensions and labels under it are deleted whole.') +
           '</span>';
-        $('#so-eramode', box).addEventListener('change', function (e) { eraserMode = e.target.value; drawOpts(); paint(); });
+        $('#so-eramode', box).addEventListener('change', function (e) { eraserMode = e.target.value; saveSketchSettings(); drawOpts(); paint(); });
         var esz = $('#so-erasize', box);
         if (esz) esz.addEventListener('change', function (e) {
-          eraserSize = Math.min(80, Math.max(2, parseFloat(e.target.value) || 14)); paint();
+          eraserSize = Math.min(80, Math.max(2, parseFloat(e.target.value) || 14)); saveSketchSettings(); paint();
         });
       } else if (tool === 'dim') {
         box.innerHTML = '<label style="margin:0">Direction</label><select id="so-dimdir">' +
@@ -3282,7 +3665,32 @@
             return '<option value="' + o[0] + '"' + (o[0] === dimDir ? ' selected' : '') + '>' + o[1] + '</option>';
           }).join('') + '</select>' +
           '<span class="muted">Drag to place the dimension. Value is measured, or set it after placing — free-typed values are allowed — or give it a measurement name to drive it.</span>';
-        $('#so-dimdir', box).addEventListener('change', function (e) { dimDir = e.target.value; });
+        $('#so-dimdir', box).addEventListener('change', function (e) { dimDir = e.target.value; saveSketchSettings(); });
+      } else if (tool === 'select') {
+        // The four selection modes (item 2): Individual is the original
+        // tap-one behaviour; the box modes and Freeform make a
+        // multi-selection.
+        box.innerHTML =
+          segHTML('Mode', 'selmode', [['single', 'Individual'], ['touch', 'Box · touching'],
+            ['contain', 'Box · contained'], ['free', 'Freeform']], selMode) +
+          '<span class="muted">' +
+          (selMode === 'single' ? 'Tap one item to select it; drag to move it.' :
+           selMode === 'touch' ? 'Drag a square: everything it touches is selected.' :
+           selMode === 'contain' ? 'Drag a square: only items completely inside it are selected.' :
+           'Draw a closed outline: items whose centre falls inside it are selected.') +
+          ' Dragging any selected item moves the whole selection; Delete removes them all.</span>';
+        bindSeg(box, 'selmode', function (v) { selMode = v; saveSketchSettings(); drawOpts(); });
+      } else if (tool === 'text') {
+        box.innerHTML = colorHTML() +
+          '<label style="margin:0">Text size</label>' +
+          '<input type="number" id="so-textsize" class="narrow" min="6" max="120" step="1" value="' + textSize + '">' +
+          '<span class="muted">Click the canvas and type. Enter places the text, Shift+Enter starts a new line. Double-click a text item with the Select tool to edit it.</span>';
+        bindThickColor(box);
+        $('#so-textsize', box).addEventListener('change', function (e) {
+          textSize = Math.min(120, Math.max(6, parseFloat(e.target.value) || 16));
+          e.target.value = textSize;
+          saveSketchSettings();
+        });
       } else if (tool === 'label') {
         box.innerHTML = '<label style="margin:0">Label</label><select id="so-label">' +
           ['TOP', 'SIDE', 'FRONT', 'BACK', 'SECTION A–A', 'DETAIL'].map(function (s) { return '<option>' + s + '</option>'; }).join('') +
@@ -3330,9 +3738,32 @@
       pushUndo();
       data.layers.splice(i, 1); data.layers.splice(j, 0, lay); changed();
     }
+    /* Remove every selected item (single or multi). Highest indices
+       first per layer, so the refs stay valid while splicing. */
+    function deleteSelection() {
+      var refs = selList();
+      if (!refs.length) return;
+      pushUndo();
+      var byLayer = {};
+      refs.forEach(function (r) { (byLayer[r.layerId] = byLayer[r.layerId] || []).push(r.index); });
+      Object.keys(byLayer).forEach(function (lid) {
+        var lay = data.layers.filter(function (l) { return l.id === lid; })[0];
+        if (!lay) return;
+        byLayer[lid].sort(function (a, b) { return b - a; }).forEach(function (ix) { lay.items.splice(ix, 1); });
+      });
+      setSel([]);
+      changed();
+    }
     function drawSelBar() {
       var bar = $('#sk-selbar', main);
-      if (!selected) { bar.innerHTML = ''; return; }
+      var refs = selList();
+      if (!refs.length) { bar.innerHTML = ''; return; }
+      if (refs.length > 1) {
+        bar.innerHTML = '<div class="toolbar"><span>' + refs.length + ' items selected</span>' +
+          '<button class="small danger" id="sb-del-multi">Delete all</button></div>';
+        $('#sb-del-multi', bar).addEventListener('click', deleteSelection);
+        return;
+      }
       var it = itemAt(selected.layerId, selected.index);
       if (!it) { bar.innerHTML = ''; return; }
       var rotHTML = '<label style="margin:0">Rotate°</label>' +
@@ -3341,19 +3772,74 @@
       if (it.kind === 'dim') {
         bar.innerHTML = '<div class="toolbar"><span>Dimension:</span>' +
           '<span class="muted">' + (it.dir === 'v' ? 'Vertical' : it.dir === 'free' ? 'Free' : 'Horizontal') + '</span>' +
-          '<label style="margin:0">Value</label><input type="text" id="sb-val" class="narrow" value="' + esc(it.value || '') + '" placeholder="measured">' +
-          '<label style="margin:0">Measurement name</label><input type="text" id="sb-ref" class="narrow" value="' + esc(it.ref || '') + '" placeholder="e.g. base_width">' +
+          '<label style="margin:0">Value</label><input type="text" id="sb-val" class="narrow" value="' + esc(it.value || '') + '" placeholder="measured" autocomplete="off">' +
+          '<label style="margin:0">Measurement name</label><input type="text" id="sb-ref" class="narrow" value="' + esc(it.ref || '') + '" placeholder="e.g. base_width" autocomplete="off">' +
           '<span class="muted">Shows: <span id="sb-shows">' + esc(dimText(it)) + '</span></span>' +
           rotHTML +
-          '<button class="small danger" id="sb-del">Delete</button></div>';
+          '<button class="small danger" id="sb-del">Delete</button>' +
+          '<div class="sk-suggest hidden" id="sb-suggest"></div></div>';
         // Commit in place (canvas repaint only): rebuilding this bar on
-        // change would destroy the focused field.
+        // change would destroy the focused field. Committing a ref (or a
+        // non-numeric value) drives the geometry first (item 7).
         var patchShows = function () {
+          driveDim(it);
           var s = $('#sb-shows', bar); if (s) s.textContent = dimText(it);
+          var vi = $('#sb-val', bar); if (vi && document.activeElement !== vi) vi.value = it.value || '';
+          var ri2 = $('#sb-ref', bar); if (ri2 && document.activeElement !== ri2) ri2.value = it.ref || '';
           touchEl(el); paint();
         };
-        $('#sb-val', bar).addEventListener('change', function (e) { it.value = e.target.value; patchShows(); });
-        $('#sb-ref', bar).addEventListener('change', function (e) { it.ref = e.target.value.trim(); patchShows(); });
+        var sug = $('#sb-suggest', bar);
+        var hideSug = function () { sug.classList.add('hidden'); sug.innerHTML = ''; };
+        var pickRef = function (refName) {
+          it.ref = refName; it.value = '';
+          var ri3 = $('#sb-ref', bar); if (ri3) ri3.value = refName;
+          var vi3 = $('#sb-val', bar); if (vi3) vi3.value = '';
+          hideSug(); patchShows();
+        };
+        var showSug = function (inp) {
+          var list = dimSuggestions(inp.value);
+          if (!list.length) { hideSug(); return; }
+          sug.innerHTML = list.map(function (s2, i2) {
+            return '<button data-ref="' + esc(s2.ref) + '">' + esc(s2.label) + '</button>';
+          }).join('');
+          sug.style.left = inp.offsetLeft + 'px';
+          sug.style.top = (inp.offsetTop + inp.offsetHeight + 2) + 'px';
+          sug.classList.remove('hidden');
+          $$('button', sug).forEach(function (b) {
+            b.addEventListener('mousedown', function (ev) { ev.preventDefault(); pickRef(b.getAttribute('data-ref')); });
+          });
+        };
+        [$('#sb-val', bar), $('#sb-ref', bar)].forEach(function (inp) {
+          if (!inp) return;
+          inp.addEventListener('input', function () { showSug(inp); });
+          inp.addEventListener('focus', function () { showSug(inp); });
+          inp.addEventListener('blur', function () { setTimeout(hideSug, 150); });
+        });
+        $('#sb-val', bar).addEventListener('change', function (e) {
+          var v = e.target.value.trim();
+          // A plain number stays a free-typed label, exactly as before;
+          // anything else is taken as a measurement reference and drives.
+          if (v !== '' && !/^-?[0-9]*\.?[0-9]+$/.test(v)) { pickRef(v); return; }
+          it.value = v; patchShows();
+        });
+        $('#sb-ref', bar).addEventListener('change', function (e) { it.ref = e.target.value.trim(); hideSug(); patchShows(); });
+      } else if (it.kind === 'text') {
+        bar.innerHTML = '<div class="toolbar"><span>Text:</span>' +
+          '<label style="margin:0">Size</label><input type="number" id="sb-textsize" class="narrow" min="6" max="120" step="1" value="' + (it.size || 16) + '">' +
+          '<button class="small" id="sb-textedit-btn">Edit text</button>' +
+          rotHTML +
+          '<button class="small danger" id="sb-del">Delete</button></div>';
+        // Item 10: the Select tool resizes text from this field, live.
+        $('#sb-textsize', bar).addEventListener('change', function (e) {
+          var v = parseFloat(e.target.value);
+          if (isNaN(v)) { e.target.value = it.size || 16; return; }
+          it.size = Math.min(120, Math.max(6, v));
+          e.target.value = it.size;
+          touchEl(el); paint();
+        });
+        $('#sb-textedit-btn', bar).addEventListener('click', function () {
+          openTextEditor({ x: it.x, y: it.y }, selected);
+        });
       } else if (it.kind === 'shape') {
         var ppm = data.pxPerMm || 3;
         bar.innerHTML = '<div class="toolbar"><span>Stencil size (mm):</span>' +
@@ -3380,10 +3866,7 @@
         touchEl(el); paint();
       });
       var del = $('#sb-del', bar);
-      if (del) del.addEventListener('click', function () {
-        var lay = data.layers.filter(function (l) { return l.id === selected.layerId; })[0];
-        pushUndo(); lay.items.splice(selected.index, 1); selected = null; changed();
-      });
+      if (del) del.addEventListener('click', deleteSelection);
     }
     /* The view transform, in unit space (1 unit = W across the canvas):
          screen = T + R(rot) · (z · world)
@@ -3569,8 +4052,24 @@
       rotChip.classList.remove('hidden');
       rotChip.classList.toggle('snapped', !!(gesture && gesture.snapped));
       rotChip.classList.toggle('subtle', !gesture && !lingering);
-      rotChip.textContent = '⟳ ' + deg + '°' + ((gesture && gesture.snapped) ? ' ⊙ snapped' : '');
+      rotChip.textContent = '⟳ ' + deg + '°' + ((gesture && gesture.snapped) ? ' ⊙ snapped' : '') + (rotLock ? ' 🔒' : '');
     }
+    var rotLockBtn = $('#sk-rotlock', main);
+    function updateRotLockUI() {
+      if (rotLockBtn) {
+        rotLockBtn.textContent = rotLock ? '🔒' : '🔓';
+        rotLockBtn.classList.toggle('toggle-on', rotLock);
+      }
+      var cb = $('#sk-rotlock2', main);
+      if (cb) cb.checked = rotLock;
+    }
+    function setRotLock(v) {
+      rotLock = !!v;
+      saveSketchSettings();
+      updateRotLockUI();
+      updateRotChip();
+    }
+    if (rotLockBtn) rotLockBtn.addEventListener('click', function () { setRotLock(!rotLock); });
     function resetViewRotation() {
       if (view.rot) {
         // Keep the world point at the canvas centre fixed while unwinding.
@@ -3594,7 +4093,7 @@
         drawing = null;
         endLiveStroke();
       }
-      dragStart = null; moveOff = null; rotating = null; resizing = null; panning = null;
+      dragStart = null; moveOff = null; moveGroup = null; marquee = null; rotating = null; resizing = null; panning = null;
       paint();
     }
     function gesturePoints() {
@@ -3632,6 +4131,10 @@
       var nearest = Math.round(deg / 45) * 45;
       gesture.snapped = Math.abs(deg - nearest) <= 7;
       if (gesture.snapped) rot = nearest * Math.PI / 180;
+      // Rotation lock (item 8): the twist component is discarded; zoom
+      // and pan (below) still apply. Item rotation handles are separate
+      // and keep working — the lock is view-only.
+      if (rotLock) { rot = gesture.rot0; gesture.snapped = false; }
       view.rot = rot;
       // Pan + zoom + twist in one step: the anchor world point (under the
       // fingers when the gesture began) stays under the current midpoint.
@@ -3684,6 +4187,7 @@
       }
       if (gesture) return; // a pen/mouse press mid-gesture does not draw
       canvas.setPointerCapture(e.pointerId);
+      if (textEdit) commitTextEditor(); // a press elsewhere places any open text first
       var p = toWorld(e);
       var lay = activeLayer();
       if (e.button === 1 || e.shiftKey) { panning = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty }; return; }
@@ -3749,11 +4253,24 @@
           }
         }
         if (hit) {
-          selected = { layerId: hit.layerId, index: hit.index };
-          moveOff = { x: p.x, y: p.y, orig: MPStore.deepCopy(hit.item) };
+          // Pressing an item that is already part of the selection
+          // keeps the whole selection and moves it together; pressing
+          // anything else selects just that item.
+          var inSel = selList().some(function (r) { return r.layerId === hit.layerId && r.index === hit.index; });
+          if (!inSel) setSel([{ layerId: hit.layerId, index: hit.index }]);
+          moveGroup = selList().map(function (r) {
+            return { ref: r, orig: MPStore.deepCopy(itemAt(r.layerId, r.index)) };
+          });
+          moveOff = { x: p.x, y: p.y };
           pushUndo();
-        } else selected = null;
+        } else if (selMode !== 'single') {
+          // Empty canvas in a box/freeform mode: start the marquee.
+          marquee = { mode: selMode, x0: p.x, y0: p.y, pts: [[p.x, p.y]] };
+        } else setSel([]);
         draw();
+      } else if (tool === 'text') {
+        if (lay.locked) { toast('Layer is locked.'); return; }
+        openTextEditor(p, null);
       }
     });
     canvas.addEventListener('pointermove', function (e) {
@@ -3839,17 +4356,35 @@
           c.strokeRect(dragStart.x, dragStart.y, p.x - dragStart.x, p.y - dragStart.y);
         }
         c.restore();
-      } else if (moveOff && selected) {
-        var it = itemAt(selected.layerId, selected.index);
-        if (it) {
-          var dx = p.x - moveOff.x, dy = p.y - moveOff.y;
-          var o = moveOff.orig;
+      } else if (marquee) {
+        // Box/freeform selection drag: repaint the scene, then draw the
+        // marquee over it (same preview pattern as shape/dim drags).
+        if (marquee.mode === 'free') marquee.pts.push([p.x, p.y]);
+        paint();
+        var mc = ctx;
+        mc.save();
+        mc.strokeStyle = '#2456c8'; mc.setLineDash([5, 4]); mc.lineWidth = 1.4;
+        if (marquee.mode === 'free') {
+          mc.beginPath();
+          marquee.pts.forEach(function (pt, pi) { if (pi) mc.lineTo(pt[0], pt[1]); else mc.moveTo(pt[0], pt[1]); });
+          mc.closePath(); mc.stroke();
+        } else {
+          mc.strokeRect(marquee.x0, marquee.y0, p.x - marquee.x0, p.y - marquee.y0);
+        }
+        mc.restore();
+      } else if (moveOff && moveGroup) {
+        // Move the whole selection together (one item in Individual
+        // mode, many after a box/freeform selection).
+        var dx = p.x - moveOff.x, dy = p.y - moveOff.y;
+        moveGroup.forEach(function (g) {
+          var it = itemAt(g.ref.layerId, g.ref.index);
+          if (!it) return;
+          var o = g.orig;
           if (it.kind === 'stroke') {
             it.points = o.points.map(function (pt) { var np = [pt[0] + dx, pt[1] + dy]; if (pt[2] != null) np.push(pt[2]); return np; });
-          } else if (it.kind === 'label') { it.x = o.x + dx; it.y = o.y + dy; }
-          else { it.x = o.x + dx; it.y = o.y + dy; }
-          paint();
-        }
+          } else { it.x = o.x + dx; it.y = o.y + dy; }
+        });
+        paint();
       } else if (tool === 'eraser' && e.buttons) {
         eraseAt(activeLayer(), p);
       } else if (tool === 'eraser' && eraserMode === 'traditional') {
@@ -3859,6 +4394,41 @@
     canvas.addEventListener('pointerleave', function () {
       if (hoverP) { hoverP = null; if (tool === 'eraser') paint(); }
     });
+    /* Finish a box/freeform selection drag: compute the selected set
+       from the marquee geometry. Box–Touching takes every item whose
+       bbox intersects the rect; Box–Contained only items fully inside;
+       Freeform takes items whose bbox CENTRE is inside the outline. */
+    function finishMarquee(p) {
+      var mq = marquee; marquee = null;
+      var refs = [];
+      if (mq.mode === 'free') {
+        if (mq.pts.length >= 3) {
+          data.layers.forEach(function (L) {
+            if (!L.visible) return;
+            (L.items || []).forEach(function (it, ii) {
+              var c = itemCenter(it);
+              if (pointInPoly(c.x, c.y, mq.pts)) refs.push({ layerId: L.id, index: ii });
+            });
+          });
+        }
+      } else {
+        var rect = {
+          x: Math.min(mq.x0, p.x), y: Math.min(mq.y0, p.y),
+          w: Math.abs(p.x - mq.x0), h: Math.abs(p.y - mq.y0)
+        };
+        if (rect.w < 3 && rect.h < 3) { setSel([]); draw(); return; } // a tap clears
+        data.layers.forEach(function (L) {
+          if (!L.visible) return;
+          (L.items || []).forEach(function (it, ii) {
+            var b = itemBBox(it);
+            var hit = mq.mode === 'contain' ? rectContains(rect, b) : rectsIntersect(rect, b);
+            if (hit) refs.push({ layerId: L.id, index: ii });
+          });
+        });
+      }
+      setSel(refs);
+      draw();
+    }
     canvas.addEventListener('pointerup', function (e) {
       if (e.pointerType === 'pen' && penDownId === e.pointerId) penDownId = null;
       if (e.pointerType === 'touch') {
@@ -3876,6 +4446,7 @@
       if (panning) { panning = null; return; }
       if (rotating) { rotating = null; changed(); return; }
       if (resizing) { resizing = null; changed(); return; }
+      if (marquee) { finishMarquee(p); return; }
       if (drawing) {
         if (drawing.anchor) {
           var lp = drawing.points[drawing.points.length - 1];
@@ -3903,7 +4474,7 @@
         if (r.h < 0) { r.y += r.h; r.h = -r.h; }
         pushUndo();
         lay.items.push({ kind: 'shape', shape: shapeKind, x: r.x, y: r.y, w: r.w, h: r.h, color: color, width: thickness });
-        selected = { layerId: lay.id, index: lay.items.length - 1 };
+        setSel([{ layerId: lay.id, index: lay.items.length - 1 }]);
         dragStart = null; changed(); return;
       }
       if (dragStart && tool === 'dim') {
@@ -3922,12 +4493,19 @@
           if (w >= 12) dimItem = { kind: 'dim', dir: 'h', x: Math.min(p.x, dragStart.x), y: dragStart.y, w: w, h: Math.max(22, w * 0.18), value: '', ref: '' };
         }
         if (!dimItem) { dragStart = null; paint(); return; }
+        // Bind to the item the dimension was placed on, if any (item 7):
+        // the topmost item under the drag's start, end or midpoint.
+        var bindT = itemUnderForBind([dragStart, p, { x: (dragStart.x + p.x) / 2, y: (dragStart.y + p.y) / 2 }]);
+        if (bindT) {
+          if (!bindT.id) bindT.id = MPStore.uid('it');
+          dimItem.boundId = bindT.id;
+        }
         pushUndo();
         lay2.items.push(dimItem);
-        selected = { layerId: lay2.id, index: lay2.items.length - 1 };
+        setSel([{ layerId: lay2.id, index: lay2.items.length - 1 }]);
         dragStart = null; changed(); return;
       }
-      if (moveOff) { moveOff = null; touchEl(el); }
+      if (moveOff) { moveOff = null; moveGroup = null; touchEl(el); }
     });
     canvas.addEventListener('pointercancel', function (e) {
       if (e && e.pointerType === 'pen' && penDownId === e.pointerId) penDownId = null;
@@ -3940,7 +4518,7 @@
       }
       // An interrupted gesture must not leave a preview painted or a
       // half-finished stroke dangling.
-      panning = null; moveOff = null; rotating = null; resizing = null;
+      panning = null; moveOff = null; moveGroup = null; marquee = null; rotating = null; resizing = null;
       if (drawing) { delete drawing.anchor; drawing = null; endLiveStroke(); changed(); return; }
       if (dragStart) { dragStart = null; paint(); }
     });
@@ -4025,14 +4603,45 @@
       });
       if (changedAny) {
         lay.items = out;
-        selected = null;
+        setSel([]);
         touchEl(el);
         paint();
       }
     }
     $$('#sk-tools [data-tool]', main).forEach(function (b) {
-      b.addEventListener('click', function () { tool = b.getAttribute('data-tool'); draw(); });
+      b.addEventListener('click', function () { tool = b.getAttribute('data-tool'); saveSketchSettings(); draw(); });
     });
+    // Double-click a text item with the Select tool reopens its inline
+    // editor (item 5 re-edit).
+    canvas.addEventListener('dblclick', function (e) {
+      if (tool !== 'select') return;
+      var p = toWorld(e);
+      for (var li = data.layers.length - 1; li >= 0; li--) {
+        var L = data.layers[li]; if (!L.visible) continue;
+        for (var ii = L.items.length - 1; ii >= 0; ii--) {
+          var it = L.items[ii];
+          if (it.kind !== 'text') continue;
+          var b = itemBBox(it);
+          if (p.x >= b.x - 4 && p.x <= b.x + b.w + 4 && p.y >= b.y - 4 && p.y <= b.y + b.h + 4) {
+            setSel([{ layerId: L.id, index: ii }]);
+            draw();
+            openTextEditor({ x: it.x, y: it.y }, { layerId: L.id, index: ii });
+            return;
+          }
+        }
+      }
+    });
+    // Delete / Backspace removes the whole selection (item 2), unless
+    // the keystroke is going into a field or the text editor.
+    function onSelKey(e) {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      if (!selList().length || textEdit) return;
+      var t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      e.preventDefault();
+      deleteSelection();
+    }
+    document.addEventListener('keydown', onSelKey);
     // Thickness, colour and the pressure/smooth/stabilizer controls live
     // in the per-tool option rows now (see drawOpts — the Pen reveal).
     /* ---- images on the canvas (paste / drag & drop / Insert image) ----
@@ -4063,7 +4672,7 @@
         var finish = function () {
           pushUndo();
           lay.items.push(item);
-          selected = { layerId: lay.id, index: lay.items.length - 1 };
+          setSel([{ layerId: lay.id, index: lay.items.length - 1 }]);
           changed();
         };
         if (S.mode === 'folder') {
@@ -4138,13 +4747,13 @@
       if (!undoStack.length) return;
       redoStack.push(JSON.stringify(data.layers));
       data.layers = JSON.parse(undoStack.pop());
-      selected = null; changed();
+      setSel([]); applyDimBindings(); changed();
     });
     $('#sk-redo', main).addEventListener('click', function () {
       if (!redoStack.length) return;
       undoStack.push(JSON.stringify(data.layers));
       data.layers = JSON.parse(redoStack.pop());
-      selected = null; changed();
+      setSel([]); applyDimBindings(); changed();
     });
     $('#sk-zin', main).addEventListener('click', function () { cancelGlide(); view.z = Math.min(3, view.z * 1.2); paint(); });
     $('#sk-zout', main).addEventListener('click', function () { cancelGlide(); view.z = Math.max(0.2, view.z / 1.2); paint(); });
@@ -4165,6 +4774,7 @@
       data.unitMm = (!isNaN(v) && v > 0) ? v : 10;
       e.target.value = data.unitMm;
       touchEl(el); paint();
+      saveSketchSettings();
     });
     $('#sk-inertia', main).addEventListener('change', function (e) {
       inertiaOn = e.target.checked;
@@ -4172,6 +4782,7 @@
       MPStore.touch();
       if (!inertiaOn) cancelGlide();
     });
+    $('#sk-rotlock2', main).addEventListener('change', function (e) { setRotLock(e.target.checked); });
     (function () {
       var col = $('#sk-settings', main), tgl = $('#sk-settoggle', main);
       tgl.addEventListener('click', function () {
@@ -4235,13 +4846,21 @@
     var ro = (window.ResizeObserver && canvasBox) ? new ResizeObserver(function () { paint(); }) : null;
     if (ro) ro.observe(canvasBox);
     ui.editorCleanup = function () {
+      if (textEdit) commitTextEditor();
+      saveSketchSettings();
       window.removeEventListener('resize', onResize);
       document.removeEventListener('paste', onPaste);
+      document.removeEventListener('keydown', onSelKey);
       if (chipTimer) { clearTimeout(chipTimer); chipTimer = null; }
       if (rafId != null) { cancelAnimationFrame(rafId); rafId = null; }
       glide = null; pendingGlide = null; penDownId = null;
       if (ro) ro.disconnect();
     };
+    // Parametric bindings land before the first paint, so a sketch
+    // whose Measurements changed while it was closed opens with its
+    // driven geometry already at size (item 7).
+    applyDimBindings();
+    updateRotLockUI();
     draw();
   };
 
@@ -4329,6 +4948,9 @@
       e.preventDefault();
       MPStore.flushSave().then(function () { toast('Saved.'); });
     } else if (mod && e.key === 'Tab') {
+      // Queue #4: the Settings toggle can hand Ctrl+Tab back to the
+      // browser entirely — the handler then ignores the combo.
+      if (ws().settings.ctrlTab === false) return;
       e.preventDefault();
       if (ui.tabs.length > 1) {
         var i = ui.tabs.findIndex(function (t) { return t.eid === ui.activeEid; });
