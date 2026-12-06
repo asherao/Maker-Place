@@ -49,8 +49,8 @@
   /* App release version — single source of truth. Shown at the bottom of
      Settings (with the build date) and bumped once per pushed build:
      V1 was 1.0, Queue #1 1.1, Queue #2 1.2, this Queue #3 build is 1.3.0. */
-  var VERSION = '1.3.1';
-  var BUILD_DATE = 'Dec 3, 2026';
+  var VERSION = '1.3.2';
+  var BUILD_DATE = 'Dec 6, 2026';
 
   var ui = {
     panel: null,            // 'projects' | 'ideas' | 'browser' | 'calc' | 'trash' | 'settings'
@@ -628,7 +628,9 @@
     $('#open-bytype', p).addEventListener('click', openByTypeDlg);
     var list = $('#proj-list', p);
     if (!ws().projectOrder.length) list.innerHTML = '<p class="muted">No projects yet.</p>';
-    ws().projectOrder.forEach(function (pid) {
+    ws().projectOrder.slice().sort(function (a, b) {
+      return projectRecency(b).localeCompare(projectRecency(a));
+    }).forEach(function (pid) {
       var pr = ws().projects[pid]; if (!pr) return;
       var count = allElements().filter(function (e) { return e.home === pid; }).length;
       var d = document.createElement('div');
@@ -656,7 +658,7 @@
           return !q || e.title.toLowerCase().indexOf(q) >= 0 ||
             e.tags.join(' ').toLowerCase().indexOf(q) >= 0 || e.type.indexOf(q) >= 0;
         })
-        .sort(function (a, b) { return a.title.localeCompare(b.title); });
+        .sort(function (a, b) { return (b.modified || '').localeCompare(a.modified || ''); });
       if (!ideas.length) list.innerHTML = '<p class="muted">No ideas.</p>';
       ideas.forEach(function (el) { list.appendChild(elementListItem(el)); });
     };
@@ -839,6 +841,7 @@
     main.innerHTML =
       '<div class="row spread"><h2 style="margin:0">' + esc(pr.name) + '</h2>' +
       '<span class="row"><button class="small" id="pv-add">+ Element</button>' +
+      '<button class="small" id="pv-import">Import idea</button>' +
       '<button class="small" id="pv-export">Export zip</button>' +
       '<button class="small danger" id="pv-delproj">Delete project</button></span></div>' +
       '<p class="muted">' + esc(pr.status) + (pr.description ? ' · ' + esc(pr.description) : '') +
@@ -857,6 +860,7 @@
     $('#pv-add', main).addEventListener('click', function () {
       typePicker(function (t) { var el = createElement(t, pid); openElement(el.id); }, 'Add element to ' + pr.name);
     });
+    $('#pv-import', main).addEventListener('click', function () { importIdeasDlg(pid); });
     $('#pv-export', main).addEventListener('click', function () { exportProject(pid); });
     $('#pv-delproj', main).addEventListener('click', function () {
       confirmDlg('Delete project', 'Move "' + pr.name + '" and its elements to Trash?', 'Move to Trash')
@@ -956,6 +960,165 @@
     draw();
   }
 
+  /* ---------------- moving elements between homes ----------------
+     An element's home is 'idea' or a project id. The store derives each
+     element's file path from el.home when it saves, so changing home and
+     touching re-files the element JSON (new folder written, old file
+     cleaned up) through the normal save path. Asset bytes are the one
+     exception — the store never relocates those — so they are read from
+     the old home first and written into the new home's assets folder
+     through the store's own asset API. */
+  function setElementHome(el, newHome) {
+    if (el.home === newHome) return Promise.resolve();
+    var names = elementAssetFiles(el);
+    var blobs = {};
+    var chain = Promise.resolve();
+    names.forEach(function (name) {
+      chain = chain.then(function () {
+        var shim = { home: el.home, data: { assetFile: name } };
+        return MPStore.readAsset(shim).then(function (b) { if (b) blobs[name] = b; });
+      });
+    });
+    return chain.then(function () {
+      el.home = newHome;
+      touchEl(el);
+      var wchain = Promise.resolve();
+      names.forEach(function (name) {
+        if (!blobs[name]) return;
+        wchain = wchain.then(function () {
+          var shim = { home: newHome, data: { assetFile: name } };
+          return MPStore.saveAsset(shim, blobs[name]);
+        });
+      });
+      return wchain;
+    });
+  }
+  /* Attach a loose idea to an EXISTING project (from the inspector).
+     "Launch Project from this idea" is the separate new-project flow. */
+  function attachToProjectDlg(el) {
+    var pids = ws().projectOrder.filter(function (pid) { return ws().projects[pid]; });
+    if (!pids.length) {
+      openModal('Attach to project',
+        '<p class="muted">No projects yet. Create a project first, then attach this idea to it.</p>',
+        [{ label: 'Close' }]);
+      return;
+    }
+    var body = (pids.length > 5
+      ? '<input type="search" id="at-q" placeholder="Search projects…" style="width:100%;margin-bottom:0.5rem">'
+      : '') + '<div id="at-list"></div>';
+    var m = openModal('Attach "' + el.title + '" to a project', body, [{ label: 'Cancel' }]);
+    var draw = function () {
+      var qin = $('#at-q', m);
+      var q = (qin ? qin.value : '').toLowerCase();
+      var box = $('#at-list', m); box.innerHTML = '';
+      var shown = 0;
+      pids.forEach(function (pid) {
+        var pr = ws().projects[pid];
+        if (q && pr.name.toLowerCase().indexOf(q) < 0) return;
+        shown++;
+        var count = allElements().filter(function (e) { return e.home === pid; }).length;
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'list-item card';
+        b.innerHTML = '<span class="type-ic">🗂</span><span class="grow"><span class="t">' + esc(pr.name) +
+          '</span><br><span class="meta">' + count + ' element' + (count === 1 ? '' : 's') +
+          ' · ' + esc(pr.status) + '</span></span>';
+        b.addEventListener('click', function () {
+          setElementHome(el, pid).then(function () {
+            closeModal();
+            toast('Attached to ' + pr.name);
+            renderTabs(); renderInspector(); renderPanel();
+            var hh = $('#eh-home'); if (hh) hh.textContent = homeLabel(el);
+          });
+        });
+        box.appendChild(b);
+      });
+      if (!shown) box.innerHTML = '<p class="muted">No projects match.</p>';
+    };
+    var qin = $('#at-q', m);
+    if (qin) qin.addEventListener('input', draw);
+    draw();
+  }
+  /* Import loose ideas into a project (from the project view). */
+  function importIdeasDlg(pid) {
+    var pr = ws().projects[pid]; if (!pr) return;
+    var ideas = allElements().filter(function (e) { return e.home === 'idea'; })
+      .sort(function (a, b) { return (b.modified || '').localeCompare(a.modified || ''); });
+    if (!ideas.length) {
+      openModal('Import idea',
+        '<p class="muted">No loose ideas to import — everything already lives in a project.</p>',
+        [{ label: 'Close' }]);
+      return;
+    }
+    var picked = {};
+    var m = openModal('Import idea into ' + pr.name,
+      '<input type="search" id="im-q" placeholder="Search ideas…" style="width:100%;margin-bottom:0.5rem">' +
+      '<div id="im-list"></div>',
+      [
+        { label: 'Cancel' },
+        { label: 'Import selected (0)', cls: 'primary', onClick: function () {
+            var chosen = ideas.filter(function (e) { return picked[e.id]; });
+            if (!chosen.length) return false;
+            var chain = Promise.resolve();
+            chosen.forEach(function (e) {
+              chain = chain.then(function () { return setElementHome(e, pid); });
+            });
+            chain.then(function () {
+              closeModal();
+              toast(chosen.length + (chosen.length === 1 ? ' idea' : ' ideas') +
+                ' imported into ' + pr.name + '.');
+              renderMain(); renderPanel(); renderTabs();
+            });
+            return false; // stay open until the import lands, then close above
+          } }
+      ]);
+    var importBtn = $$('.actions button', m)[1];
+    var syncBtn = function () {
+      var n = Object.keys(picked).filter(function (k) { return picked[k]; }).length;
+      if (importBtn) {
+        importBtn.textContent = 'Import selected (' + n + ')';
+        importBtn.disabled = n === 0;
+      }
+    };
+    var draw = function () {
+      var q = ($('#im-q', m).value || '').toLowerCase();
+      var box = $('#im-list', m); box.innerHTML = '';
+      var shown = 0;
+      ideas.forEach(function (e) {
+        if (q && e.title.toLowerCase().indexOf(q) < 0) return;
+        shown++;
+        var row = document.createElement('label');
+        row.className = 'list-item card' + (picked[e.id] ? ' selected' : '');
+        row.innerHTML = '<input type="checkbox" class="bulk-chk"' + (picked[e.id] ? ' checked' : '') + '>' +
+          '<span class="type-ic">' + TYPES[e.type].icon + '</span>' +
+          '<span class="grow"><span class="t">' + esc(e.title) + '</span><br>' +
+          '<span class="meta">' + TYPES[e.type].label + ' · ' + esc(e.version) + ' · ' +
+          fmtDate(e.modified) + '</span></span>';
+        $('input', row).addEventListener('change', function (ev) {
+          picked[e.id] = ev.target.checked;
+          row.classList.toggle('selected', ev.target.checked);
+          syncBtn();
+        });
+        box.appendChild(row);
+      });
+      if (!shown) box.innerHTML = '<p class="muted">No ideas match.</p>';
+    };
+    $('#im-q', m).addEventListener('input', draw);
+    draw(); syncBtn();
+  }
+  /* Panels list most-recent first. A project's recency is the later of
+     its own modified stamp (the model carries one, set at creation) and
+     the newest modified among its elements — element edits are what make
+     a project recent in practice. Falls back to created. */
+  function projectRecency(pid) {
+    var pr = ws().projects[pid]; if (!pr) return '';
+    var t = pr.modified || pr.created || '';
+    allElements().forEach(function (e) {
+      if (e.home === pid && (e.modified || '') > t) t = e.modified;
+    });
+    return t;
+  }
+
   /* ---------------- inspector ---------------- */
   /* Push an element's name/status/version into the open editor's header
      line fields (the reverse of the header's own syncInspector path), so
@@ -991,6 +1154,7 @@
       // No Open button for the element that is already open and active — it would do nothing.
       ((ui.mainView.kind === 'element' && ui.mainView.id === el.id) ? '' : '<button class="small" id="ins-open">Open</button>') +
       (el.home === 'idea' ? '<button class="small" id="ins-launch">Launch Project from this idea</button>' : '') +
+      (el.home === 'idea' ? '<button class="small" id="ins-attach">Attach to project</button>' : '') +
       '<button class="small" id="ins-dup">Duplicate</button>' +
       '<button class="small danger" id="ins-del">Delete</button></div>' +
       '<h3 style="margin-bottom:0.3rem">Linked elements</h3><div id="ins-linked">' +
@@ -1012,6 +1176,8 @@
     if (insOpen) insOpen.addEventListener('click', function () { openElement(el.id); });
     var launch = $('#ins-launch', ins);
     if (launch) launch.addEventListener('click', function () { newProjectFlow(el); });
+    var attach = $('#ins-attach', ins);
+    if (attach) attach.addEventListener('click', function () { attachToProjectDlg(el); });
     $('#ins-dup', ins).addEventListener('click', function () {
       var c = MPStore.deepCopy(el);
       c.id = MPStore.uid('el'); c.title = el.title + ' (copy)'; c.history = [];
@@ -1744,7 +1910,7 @@
       '<span class="type-ic">' + TYPES[el.type].icon + '</span>' +
       '<input type="text" id="eh-title" class="eh-title" value="' + esc(el.title) + '" title="Name — edit in place">' +
       '</span><span class="row">' +
-      '<span class="muted">' + esc(homeLabel(el)) + '</span>' +
+      '<span class="muted" id="eh-home">' + esc(homeLabel(el)) + '</span>' +
       '<select id="eh-status" title="Status">' + STATUSES.map(function (s) {
         return '<option' + (s === el.status ? ' selected' : '') + '>' + s + '</option>';
       }).join('') + '</select>' +
