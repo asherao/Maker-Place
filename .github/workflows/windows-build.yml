@@ -1,0 +1,71 @@
+name: Windows build
+
+# Builds the Maker Place Windows desktop app (Electron wrap of the web
+# app, see desktop/). This workflow only produces build artifacts and,
+# on version tags, a GitHub Release — it does not deploy anything and
+# does not touch the GitHub Pages site, which is served from the main
+# branch as before.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    # Path filters apply to branch pushes (GitHub does not evaluate
+    # them for tag pushes, so a v* tag always builds).
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/windows-build.yml'
+
+permissions:
+  contents: write # only used to attach .exe files to a Release on tag pushes
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node (LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+
+      - name: Restore the app icon (stored as base64 — the push channel is text-only)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path desktop/icon.png)) {
+            $b64 = (Get-Content desktop/icon.png.b64 -Raw) -replace '\s', ''
+            [IO.File]::WriteAllBytes('desktop/icon.png', [Convert]::FromBase64String($b64))
+          }
+
+      - name: Stage the web app into desktop/app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop/app | Out-Null
+          Copy-Item index.html, style.css, manifest.webmanifest, sw.js -Destination desktop/app
+          Copy-Item js, vendor, icons -Destination desktop/app -Recurse
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Build the Windows installer and portable exe
+        working-directory: desktop
+        run: npm run dist
+
+      - name: Upload the build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Maker-Place-Windows
+          path: desktop/release/*.exe
+          if-no-files-found: error
+
+      - name: Attach the exes to the GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: desktop/release/*.exe
