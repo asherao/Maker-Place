@@ -49,8 +49,8 @@
   /* App release version — single source of truth. Shown at the bottom of
      Settings (with the build date) and bumped once per pushed build:
      V1 was 1.0, Queue #1 1.1, Queue #2 1.2, this Queue #3 build is 1.3.0. */
-  var VERSION = '1.4.0';
-  var BUILD_DATE = 'Dec 6, 2026';
+  var VERSION = '1.4.1';
+  var BUILD_DATE = 'Dec 7, 2026';
 
   var ui = {
     panel: null,            // 'projects' | 'ideas' | 'browser' | 'calc' | 'trash' | 'settings'
@@ -76,8 +76,13 @@
       var b = document.createElement('button');
       b.textContent = a.label; if (a.cls) b.className = a.cls;
       b.addEventListener('click', function () {
-        if (a.onClick) { if (a.onClick($('.modal', root)) === false) return; }
-        closeModal();
+        var mine = $('.modal', root);
+        if (a.onClick) { if (a.onClick(mine) === false) return; }
+        // Close only if this action's modal is still the current one —
+        // an action that opened a follow-up modal (e.g. Create Project
+        // opening the First element picker) must not have it wiped by
+        // this trailing close.
+        if ($('.modal', root) === mine) closeModal();
       });
       act.appendChild(b);
     });
@@ -408,6 +413,7 @@
     var rec = ws().recent.filter(function (r) { return r !== eid; });
     rec.unshift(eid); ws().recent = rec.slice(0, 12);
     renderTabs(); renderMain(); renderInspector();
+    syncPanelSelection();
   }
   function openElement(eid) {
     if (!getEl(eid)) return;
@@ -602,7 +608,8 @@
   function elementListItem(el, opts) {
     opts = opts || {};
     var d = document.createElement('div');
-    d.className = 'list-item card';
+    d.className = 'list-item card' + (opts.selected ? ' selected' : '');
+    d.setAttribute('data-eid', el.id);
     d.innerHTML =
       (opts.checkbox ? '<input type="checkbox" class="bulk-chk" ' + (opts.checked ? 'checked' : '') + '>' : '') +
       '<span class="type-ic">' + TYPES[el.type].icon + '</span>' +
@@ -616,6 +623,40 @@
     var chk = $('.bulk-chk', d);
     if (chk) chk.addEventListener('change', function () { if (opts.onCheck) opts.onCheck(el, chk.checked); });
     return d;
+  }
+  /* Tile selection (Queue #5 item 4): the Projects and Ideas panels
+     mark the tile for whatever is currently open — the project view,
+     or an open element (its project in the Projects panel, the idea
+     itself in the Ideas panel). One selected tile per panel. The
+     renderers paint it from this derivation; syncPanelSelection()
+     refreshes it in place when the open target changes without a
+     panel re-render (tab switches, tile taps). The .selected style is
+     the existing list-item treatment — an accent outline, and in the
+     E Ink theme the filled black marker with white text. */
+  function selectedProjectPid() {
+    if (ui.mainView.kind === 'project') return ui.mainView.id;
+    if (ui.mainView.kind === 'element') {
+      var el = getEl(ui.mainView.id);
+      if (el && el.home !== 'idea') return el.home;
+    }
+    return null;
+  }
+  function selectedIdeaEid() {
+    if (ui.mainView.kind === 'element') {
+      var el = getEl(ui.mainView.id);
+      if (el && el.home === 'idea') return el.id;
+    }
+    return null;
+  }
+  function syncPanelSelection() {
+    var panel = $('#panel'); if (!panel) return;
+    var pid = selectedProjectPid(), eid = selectedIdeaEid();
+    $$('.list-item[data-pid]', panel).forEach(function (d) {
+      d.classList.toggle('selected', d.getAttribute('data-pid') === pid);
+    });
+    $$('.list-item[data-eid]', panel).forEach(function (d) {
+      d.classList.toggle('selected', d.getAttribute('data-eid') === eid);
+    });
   }
   function renderProjectsPanel(p) {
     p.innerHTML = '<h2>Projects</h2>' +
@@ -634,7 +675,8 @@
       var pr = ws().projects[pid]; if (!pr) return;
       var count = allElements().filter(function (e) { return e.home === pid; }).length;
       var d = document.createElement('div');
-      d.className = 'list-item card';
+      d.className = 'list-item card' + (pid === selectedProjectPid() ? ' selected' : '');
+      d.setAttribute('data-pid', pid);
       d.innerHTML = '<span class="type-ic">🗂</span><span class="grow"><span class="t">' + esc(pr.name) +
         '</span><br><span class="meta">' + count + ' elements · ' + esc(pr.status) + '</span></span>';
       d.addEventListener('click', function () { showProject(pid); });
@@ -660,7 +702,9 @@
         })
         .sort(function (a, b) { return (b.modified || '').localeCompare(a.modified || ''); });
       if (!ideas.length) list.innerHTML = '<p class="muted">No ideas.</p>';
-      ideas.forEach(function (el) { list.appendChild(elementListItem(el)); });
+      ideas.forEach(function (el) {
+        list.appendChild(elementListItem(el, { selected: el.id === selectedIdeaEid() }));
+      });
     };
     $('#idea-q', p).addEventListener('input', draw);
     draw();
@@ -723,6 +767,30 @@
     });
   }
   function newProjectFlow(firstIdeaEl) {
+    var submitted = false; // Enter and the button can race; create once.
+    function doCreate() {
+      if (submitted) return false;
+      var name = $('#np-name', m).value.trim();
+      if (!name) { toast('A project needs a name.'); return false; }
+      submitted = true;
+      var pid = MPStore.uid('proj');
+      ws().projects[pid] = {
+        id: pid, name: name, status: $('#np-status', m).value,
+        description: $('#np-desc', m).value, created: MPStore.nowISO(),
+        modified: MPStore.nowISO(), nextAction: ''
+      };
+      ws().projectOrder.push(pid);
+      MPStore.touch();
+      if (ui.panel) renderPanel(); // the new project shows in the panel list at once
+      if (firstIdeaEl) {
+        firstIdeaEl.home = pid; touchEl(firstIdeaEl);
+        showProject(pid); openElement(firstIdeaEl.id);
+      } else {
+        showProject(pid);
+        firstElementPicker(pid);
+      }
+      return true;
+    }
     var m = openModal('New Project',
       '<label>Project name (required)</label><input type="text" id="np-name">' +
       '<label>Status</label><select id="np-status">' + STATUSES.map(function (s) { return '<option>' + s + '</option>'; }).join('') + '</select>' +
@@ -731,26 +799,22 @@
       [
         { label: 'Cancel' },
         { label: 'Create Project', cls: 'primary', onClick: function () {
-            var name = $('#np-name', m).value.trim();
-            if (!name) { toast('A project needs a name.'); return false; }
-            var pid = MPStore.uid('proj');
-            ws().projects[pid] = {
-              id: pid, name: name, status: $('#np-status', m).value,
-              description: $('#np-desc', m).value, created: MPStore.nowISO(),
-              modified: MPStore.nowISO(), nextAction: ''
-            };
-            ws().projectOrder.push(pid);
-            MPStore.touch();
-            if (ui.panel) renderPanel(); // the new project shows in the panel list at once
-            if (firstIdeaEl) {
-              firstIdeaEl.home = pid; touchEl(firstIdeaEl);
-              showProject(pid); openElement(firstIdeaEl.id);
-            } else {
-              showProject(pid);
-              firstElementPicker(pid);
-            }
+            return doCreate() ? undefined : false;
           } }
       ]);
+    // Queue #5 item 3: Enter in the name field (or on the status
+    // select) creates the project, same as the Create button. The
+    // description textarea keeps Enter as a newline.
+    [$('#np-name', m), $('#np-status', m)].forEach(function (inp) {
+      if (!inp) return;
+      inp.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        // Close only if the New Project modal is still current — on
+        // success doCreate may have opened the First element picker.
+        if (doCreate() && $('.modal', $('#modal-root')) === m) closeModal();
+      });
+    });
     $('#np-name', m).focus();
   }
   function firstElementPicker(pid) {
@@ -777,6 +841,7 @@
     ui.mainView = { kind: 'project', id: pid };
     ui.activeEid = null;
     renderTabs(); renderMain();
+    syncPanelSelection();
   }
   function openRecentDlg() {
     var items = ws().recent.map(getEl).filter(Boolean);
@@ -1349,6 +1414,7 @@
       '<div class="row" style="margin-top:0.5rem"><button class="small" id="set-backup">Backup snapshot (zip)</button>' +
       '<button class="small" id="set-import">Import project zip</button>' +
       '<input type="file" id="set-import-file" accept=".zip" class="hidden"></div>' +
+      '<div id="set-desktop-slot"></div>' +
       '<h3>Privacy and Parental Controls</h3><div id="pv-body">' + privacyBody + '</div>' +
       '<h3>Data</h3>' +
       '<div class="row"><button class="small" id="set-sample">Reset to sample data</button>' +
@@ -1450,6 +1516,97 @@
           MPStore.flushSave(); renderAll();
         });
     });
+    renderDesktopSection(p);
+  }
+  /* Desktop updates (shell item C): rendered ONLY inside the Electron
+     desktop app, where the preload bridge exposes window.mpDesktop.
+     Web and PWA users never see this section. The settings it edits
+     belong to the shell (kept in the shell's own store), not to the
+     web app's settings. Every bridge call is defensive: if the bridge
+     is missing or misbehaves, the section stays empty and inert. */
+  var mpStatusOff = null;
+  function desktopStatusLine(text) {
+    var s = $('#du-status'); if (s) s.textContent = text;
+  }
+  function showUpdateResult(res) {
+    if (!res || !res.status) return;
+    if (res.status === 'up-to-date') {
+      desktopStatusLine('Up to date.');
+      toast('Maker Place is up to date.');
+    } else if (res.status === 'update-available') {
+      desktopStatusLine('Update ' + (res.version || '') + ' found — the desktop prompt takes it from here.');
+    } else if (res.status === 'disabled') {
+      desktopStatusLine('Updates are disabled.');
+    } else if (res.status === 'error') {
+      desktopStatusLine('Update check failed' + (res.message ? ': ' + res.message : '.'));
+      toast('Update check failed' + (res.message ? ': ' + res.message : '.'));
+    }
+  }
+  function renderDesktopSection(p) {
+    var slot = $('#set-desktop-slot', p);
+    if (!slot) return;
+    var mp = (typeof window !== 'undefined') ? window.mpDesktop : null;
+    if (!mp || typeof mp.getUpdateSettings !== 'function') { slot.innerHTML = ''; return; }
+    if (mpStatusOff) { try { mpStatusOff(); } catch (e) {} mpStatusOff = null; }
+    if (typeof mp.onUpdateStatus === 'function') {
+      try {
+        mpStatusOff = mp.onUpdateStatus(function (st) {
+          var status = typeof st === 'string' ? st : (st && st.status);
+          if (status === 'up-to-date') showUpdateResult({ status: 'up-to-date' });
+          else if (status === 'error') showUpdateResult({ status: 'error', message: st && st.message });
+          else if (status === 'update-available') {
+            desktopStatusLine('Update ' + ((st && st.version) || '') + ' available — see the desktop prompt.');
+          } else if (status === 'downloaded') {
+            desktopStatusLine('Update downloaded.');
+          }
+        }) || null;
+      } catch (e) { mpStatusOff = null; }
+    }
+    slot.innerHTML = '<h3>Desktop updates</h3><p class="muted">Loading…</p>';
+    var verP = Promise.resolve('');
+    if (typeof mp.getVersion === 'function') {
+      try { verP = Promise.resolve(mp.getVersion()).catch(function () { return ''; }); }
+      catch (e) { verP = Promise.resolve(''); }
+    }
+    Promise.all([Promise.resolve().then(function () { return mp.getUpdateSettings(); }), verP])
+      .then(function (vals) {
+        var s = vals[0] || {}, ver = vals[1];
+        var dis = s.updatesDisabled ? ' disabled' : '';
+        slot.innerHTML =
+          '<h3>Desktop updates</h3>' +
+          '<label>Check for updates on launch</label><div class="row">' +
+          '<button class="small' + (s.checkOnLaunch !== false ? ' toggle-on' : '') + '" data-du="launch-on"' + dis + '>On</button>' +
+          '<button class="small' + (s.checkOnLaunch === false ? ' toggle-on' : '') + '" data-du="launch-off"' + dis + '>Off</button></div>' +
+          '<label>Disable all updates</label><div class="row">' +
+          '<button class="small' + (s.updatesDisabled ? ' toggle-on' : '') + '" data-du="disable-on">On</button>' +
+          '<button class="small' + (!s.updatesDisabled ? ' toggle-on' : '') + '" data-du="disable-off">Off</button></div>' +
+          '<div class="row" style="margin-top:0.5rem"><button class="small" id="du-check"' + dis + '>Check for updates now</button>' +
+          '<span class="muted" id="du-status"></span></div>' +
+          (s.skippedVersion ? '<p class="muted">Version ' + esc(s.skippedVersion) + ' was skipped; a newer version will still prompt.</p>' : '') +
+          (ver ? '<p class="muted">Desktop shell version ' + esc(ver) + '</p>' : '');
+        $$('[data-du]', slot).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var k = b.getAttribute('data-du'), patch = null;
+            if (k === 'launch-on') patch = { checkOnLaunch: true };
+            else if (k === 'launch-off') patch = { checkOnLaunch: false };
+            else if (k === 'disable-on') patch = { updatesDisabled: true };
+            else if (k === 'disable-off') patch = { updatesDisabled: false };
+            if (!patch || typeof mp.setUpdateSettings !== 'function') return;
+            Promise.resolve().then(function () { return mp.setUpdateSettings(patch); })
+              .then(function () { renderDesktopSection(p); })
+              .catch(function () { toast('Could not save the update setting.'); });
+          });
+        });
+        var chk = $('#du-check', slot);
+        if (chk) chk.addEventListener('click', function () {
+          if (typeof mp.checkForUpdatesNow !== 'function') return;
+          desktopStatusLine('Checking…');
+          Promise.resolve().then(function () { return mp.checkForUpdatesNow(); })
+            .then(showUpdateResult)
+            .catch(function (e) { showUpdateResult({ status: 'error', message: e && e.message }); });
+        });
+      })
+      .catch(function () { slot.innerHTML = ''; });
   }
   function applyTheme() {
     var st = ws().settings;
@@ -1853,16 +2010,35 @@
     });
   }
 
-  /* ---------------- reference picker ---------------- */
-  function refPicker(cb) {
+  /* ---------------- reference picker ----------------
+     Queue #5 item 1: when the element that owns the item being edited
+     (a checklist or timeline) lives in a PROJECT, the picker opens
+     scoped to that project's elements; the toggle in the picker header
+     widens it to all ideas/elements. A loose (idea-homed) owner has no
+     project scope, so its picker stays unscoped, exactly as before. */
+  function refPicker(cb, scopeHome) {
+    var scopable = !!(scopeHome && scopeHome !== 'idea' && ws().projects[scopeHome]);
+    var scoped = scopable;
+    var projName = scopable ? ws().projects[scopeHome].name : '';
     var m = openModal('Attach a reference',
+      (scopable
+        ? '<div class="row spread" style="margin-bottom:0.4rem"><span class="muted" id="rp-scope-note"></span>' +
+          '<button class="small" id="rp-scope-btn" type="button"></button></div>'
+        : '') +
       '<input type="search" id="rp-q" placeholder="Search ideas and elements…" style="width:100%">' +
       '<div id="rp-list" style="margin-top:0.5rem"></div>', [{ label: 'Cancel' }]);
     var draw = function () {
       var q = ($('#rp-q', m).value || '').toLowerCase();
       var box = $('#rp-list', m); box.innerHTML = '';
+      if (scopable) {
+        $('#rp-scope-note', m).textContent = scoped
+          ? 'Showing elements in "' + projName + '"'
+          : 'Showing all ideas and elements';
+        $('#rp-scope-btn', m).textContent = scoped ? 'Show all' : 'This project only';
+      }
       var byType = {};
       allElements().forEach(function (e) {
+        if (scoped && e.home !== scopeHome) return;
         if (q && e.title.toLowerCase().indexOf(q) < 0 && e.type.indexOf(q) < 0) return;
         (byType[e.type] = byType[e.type] || []).push(e);
       });
@@ -1878,8 +2054,10 @@
           box.appendChild(b);
         });
       });
-      if (!box.children.length) box.innerHTML = '<p class="muted">Nothing matches.</p>';
+      if (!box.children.length) box.innerHTML = '<p class="muted">' +
+        (scoped ? 'Nothing in this project matches — “Show all” widens the list.' : 'Nothing matches.') + '</p>';
     };
+    if (scopable) $('#rp-scope-btn', m).addEventListener('click', function () { scoped = !scoped; draw(); });
     $('#rp-q', m).addEventListener('input', draw);
     draw();
   }
@@ -1903,11 +2081,13 @@
     var add = document.createElement('button');
     add.className = 'chip'; add.textContent = '+ Reference';
     add.addEventListener('click', function () {
+      // `holder` is the owning element (checklist/timeline) at every
+      // call site; its home scopes the picker (Queue #5 item 1).
       refPicker(function (e) {
         item.refs = item.refs || [];
         if (item.refs.indexOf(e.id) < 0) item.refs.push(e.id);
         rerender();
-      });
+      }, holder ? holder.home : null);
     });
     wrap.appendChild(add);
     return wrap;
@@ -2278,7 +2458,7 @@
             entry.refs = entry.refs || [];
             if (entry.refs.indexOf(t.id) < 0) entry.refs.push(t.id);
             touchEl(el); draw();
-          });
+          }, el.home);
         });
         var inputs = $$('input', row);
         // Date/time changes re-sort (and so re-render): put focus back on the
@@ -2720,8 +2900,8 @@
         eraserMode: eraserMode, eraserSize: eraserSize,
         pressureOn: pressureOn, pressRamp: pressRamp, pressGain: pressGain,
         pressGate: pressGate, smooth: smoothLevel, stab: stabLevel,
-        inkMode: inkMode, selMode: selMode, rotLock: rotLock,
-        textSize: textSize, unitMm: data.unitMm || 10
+        inkMode: inkMode, selMode: selModeLegacy(), selTool: selTool, selRule: selRule,
+        rotLock: rotLock, textSize: textSize, unitMm: data.unitMm || 10
       };
       var st = ws().settings;
       st.sketchPressure = pressureOn; st.sketchSmooth = smoothLevel; st.sketchStab = stabLevel;
@@ -2732,7 +2912,35 @@
     var shapeKind = SK.shapeKind, equalLock = SK.equalLock === true, sizeMode = SK.sizeMode, sizeVal = '';
     var dimDir = SK.dimDir; // dimension direction: 'h' horizontal lock, 'v' vertical lock, 'free'
     var eraserMode = SK.eraserMode, eraserSize = SK.eraserSize, hoverP = null;
-    var selMode = SK.selMode || 'single';   // Select tool mode (item 2)
+    /* Select tool mode (Queue #4 item 2, restructured by Queue #5
+       item 2): two axes — the gesture (selTool: 'single' | 'box' |
+       'free') and, shared by Box and Freeform, the include rule
+       (selRule: 'touch' | 'contain'). Workspaces saved by Queue #4
+       builds hold a single selMode ('single' | 'touch' | 'contain' |
+       'free'); it migrates onto the two axes here, and
+       saveSketchSettings keeps writing the legacy value alongside, so
+       an older build opening the same workspace still reads its mode.
+       Freeform used to select by bbox centre; it now follows the
+       shared rule, and its migration default is 'contain'. */
+    var selTool, selRule;
+    (function () {
+      var savedSketch = ws().settings.sketch || {};
+      if (savedSketch.selTool) {
+        selTool = savedSketch.selTool;
+        selRule = savedSketch.selRule === 'contain' ? 'contain' : 'touch';
+        return;
+      }
+      var lm = SK.selMode || 'single';
+      if (lm === 'touch' || lm === 'box-touch') { selTool = 'box'; selRule = 'touch'; }
+      else if (lm === 'contain' || lm === 'box-contain') { selTool = 'box'; selRule = 'contain'; }
+      else if (lm === 'free' || lm === 'freeform') { selTool = 'free'; selRule = 'contain'; }
+      else { selTool = 'single'; selRule = 'touch'; }
+    })();
+    function selModeLegacy() {
+      if (selTool === 'box') return selRule === 'contain' ? 'contain' : 'touch';
+      if (selTool === 'free') return 'free';
+      return 'single';
+    }
     var rotLock = SK.rotLock === true;      // view rotation lock (item 8)
     var textSize = SK.textSize || 16;       // Text tool font size, world units (item 5)
     if (SK.unitMm) data.unitMm = SK.unitMm; // last-used grid unit wins (item 6)
@@ -3446,6 +3654,62 @@
       }
       return inside;
     }
+    /* Freeform include-rule geometry (Queue #5 item 2), working on the
+       item's axis-aligned bbox — the same box every other selection
+       test uses. */
+    function orientSign(px, py, qx, qy, rx, ry) {
+      var v = (qy - py) * (rx - qx) - (qx - px) * (ry - qy);
+      return v === 0 ? 0 : (v > 0 ? 1 : 2);
+    }
+    function onSegment(px, py, qx, qy, rx, ry) {
+      return qx <= Math.max(px, rx) && qx >= Math.min(px, rx) &&
+             qy <= Math.max(py, ry) && qy >= Math.min(py, ry);
+    }
+    function segsCross(ax, ay, bx, by, cx, cy, dx, dy) {
+      var o1 = orientSign(ax, ay, bx, by, cx, cy), o2 = orientSign(ax, ay, bx, by, dx, dy);
+      var o3 = orientSign(cx, cy, dx, dy, ax, ay), o4 = orientSign(cx, cy, dx, dy, bx, by);
+      if (o1 !== o2 && o3 !== o4) return true;
+      if (o1 === 0 && onSegment(ax, ay, cx, cy, bx, by)) return true;
+      if (o2 === 0 && onSegment(ax, ay, dx, dy, bx, by)) return true;
+      if (o3 === 0 && onSegment(cx, cy, ax, ay, dx, dy)) return true;
+      if (o4 === 0 && onSegment(cx, cy, bx, by, dx, dy)) return true;
+      return false;
+    }
+    function bboxCorners(b) {
+      return [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
+    }
+    function pointInRectIncl(x, y, b) {
+      return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+    }
+    function polyEdgesCrossRect(poly, b) {
+      var cs = bboxCorners(b);
+      for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        for (var k = 0; k < 4; k++) {
+          if (segsCross(poly[j][0], poly[j][1], poly[i][0], poly[i][1],
+                        cs[k][0], cs[k][1], cs[(k + 1) % 4][0], cs[(k + 1) % 4][1])) return true;
+        }
+      }
+      return false;
+    }
+    /* Freeform · Touching: box and outline overlap at all — a box
+       corner inside the outline, an outline vertex inside the box, or
+       any edge crossing. */
+    function bboxTouchPoly(b, poly) {
+      var cs = bboxCorners(b), i;
+      for (i = 0; i < 4; i++) if (pointInPoly(cs[i][0], cs[i][1], poly)) return true;
+      for (i = 0; i < poly.length; i++) if (pointInRectIncl(poly[i][0], poly[i][1], b)) return true;
+      return polyEdgesCrossRect(poly, b);
+    }
+    /* Freeform · Contained: the whole box inside the outline — every
+       corner in, and the outline never dips into or across the box
+       (a vertex inside the box, or an edge crossing it, breaks
+       containment even when all four corners are in). */
+    function bboxInPoly(b, poly) {
+      var cs = bboxCorners(b), i;
+      for (i = 0; i < 4; i++) if (!pointInPoly(cs[i][0], cs[i][1], poly)) return false;
+      for (i = 0; i < poly.length; i++) if (pointInRectIncl(poly[i][0], poly[i][1], b)) return false;
+      return !polyEdgesCrossRect(poly, b);
+    }
     /* ---- inline text editing (item 5) ----
        A textarea floats over the canvas at the tapped spot, sized to
        the current view so the text looks the size it will be. Enter
@@ -3667,19 +3931,26 @@
           '<span class="muted">Drag to place the dimension. Value is measured, or set it after placing — free-typed values are allowed — or give it a measurement name to drive it.</span>';
         $('#so-dimdir', box).addEventListener('change', function (e) { dimDir = e.target.value; saveSketchSettings(); });
       } else if (tool === 'select') {
-        // The four selection modes (item 2): Individual is the original
-        // tap-one behaviour; the box modes and Freeform make a
-        // multi-selection.
+        // Selection modes (Queue #4 item 2, restructured by Queue #5
+        // item 2): the gesture — Individual is the original tap-one
+        // behaviour; Box and Freeform make a multi-selection — plus one
+        // shared Include rule for Box and Freeform: Touching takes
+        // everything the dragged shape overlaps, Contained only what
+        // lies completely inside it.
         box.innerHTML =
-          segHTML('Mode', 'selmode', [['single', 'Individual'], ['touch', 'Box · touching'],
-            ['contain', 'Box · contained'], ['free', 'Freeform']], selMode) +
+          segHTML('Mode', 'selmode', [['single', 'Individual'], ['box', 'Box'], ['free', 'Freeform']], selTool) +
+          (selTool !== 'single'
+            ? segHTML('Include', 'selrule', [['touch', 'Touching'], ['contain', 'Contained']], selRule)
+            : '') +
           '<span class="muted">' +
-          (selMode === 'single' ? 'Tap one item to select it; drag to move it.' :
-           selMode === 'touch' ? 'Drag a square: everything it touches is selected.' :
-           selMode === 'contain' ? 'Drag a square: only items completely inside it are selected.' :
-           'Draw a closed outline: items whose centre falls inside it are selected.') +
+          (selTool === 'single' ? 'Tap one item to select it; drag to move it.' :
+           selTool === 'box' && selRule === 'touch' ? 'Drag a square: everything it touches is selected.' :
+           selTool === 'box' ? 'Drag a square: only items completely inside it are selected.' :
+           selRule === 'touch' ? 'Draw a closed outline: everything it touches is selected.' :
+           'Draw a closed outline: only items completely inside it are selected.') +
           ' Dragging any selected item moves the whole selection; Delete removes them all.</span>';
-        bindSeg(box, 'selmode', function (v) { selMode = v; saveSketchSettings(); drawOpts(); });
+        bindSeg(box, 'selmode', function (v) { selTool = v; saveSketchSettings(); drawOpts(); });
+        bindSeg(box, 'selrule', function (v) { selRule = v; saveSketchSettings(); drawOpts(); });
       } else if (tool === 'text') {
         box.innerHTML = colorHTML() +
           '<label style="margin:0">Text size</label>' +
@@ -4263,9 +4534,9 @@
           });
           moveOff = { x: p.x, y: p.y };
           pushUndo();
-        } else if (selMode !== 'single') {
+        } else if (selTool !== 'single') {
           // Empty canvas in a box/freeform mode: start the marquee.
-          marquee = { mode: selMode, x0: p.x, y0: p.y, pts: [[p.x, p.y]] };
+          marquee = { mode: selTool, rule: selRule, x0: p.x, y0: p.y, pts: [[p.x, p.y]] };
         } else setSel([]);
         draw();
       } else if (tool === 'text') {
@@ -4395,9 +4666,11 @@
       if (hoverP) { hoverP = null; if (tool === 'eraser') paint(); }
     });
     /* Finish a box/freeform selection drag: compute the selected set
-       from the marquee geometry. Box–Touching takes every item whose
-       bbox intersects the rect; Box–Contained only items fully inside;
-       Freeform takes items whose bbox CENTRE is inside the outline. */
+       from the marquee geometry and the shared include rule
+       (Queue #5 item 2). Touching takes every item whose bbox the
+       dragged shape overlaps; Contained only items lying completely
+       inside it — for the box that's rect-vs-bbox, for the freeform
+       outline it's the polygon tests above. */
     function finishMarquee(p) {
       var mq = marquee; marquee = null;
       var refs = [];
@@ -4406,8 +4679,9 @@
           data.layers.forEach(function (L) {
             if (!L.visible) return;
             (L.items || []).forEach(function (it, ii) {
-              var c = itemCenter(it);
-              if (pointInPoly(c.x, c.y, mq.pts)) refs.push({ layerId: L.id, index: ii });
+              var b = itemBBox(it);
+              var hit = mq.rule === 'contain' ? bboxInPoly(b, mq.pts) : bboxTouchPoly(b, mq.pts);
+              if (hit) refs.push({ layerId: L.id, index: ii });
             });
           });
         }
@@ -4421,7 +4695,7 @@
           if (!L.visible) return;
           (L.items || []).forEach(function (it, ii) {
             var b = itemBBox(it);
-            var hit = mq.mode === 'contain' ? rectContains(rect, b) : rectsIntersect(rect, b);
+            var hit = mq.rule === 'contain' ? rectContains(rect, b) : rectsIntersect(rect, b);
             if (hit) refs.push({ layerId: L.id, index: ii });
           });
         });
