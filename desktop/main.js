@@ -244,11 +244,23 @@ if (electron) {
 
       const appDir = resolveAppDir(app);
       server = createStaticServer(appDir);
+      // The port MUST be stable across launches: Chromium partitions
+      // localStorage/IndexedDB by origin, so an ephemeral port makes every
+      // launch a brand-new origin and the saved workspace (and the stored
+      // folder handle) appears to vanish. Use a fixed port, stepping to
+      // the next one only if something else already holds it.
+      var BASE_PORT = 47832;
+      var portAttempt = 0;
       server.on('error', function (err) {
-        console.error('Maker Place static server failed:', err);
-        app.quit();
+        if (err && err.code === 'EADDRINUSE' && portAttempt < 10) {
+          portAttempt += 1;
+          server.listen(BASE_PORT + portAttempt, '127.0.0.1');
+        } else {
+          console.error('Maker Place static server failed:', err);
+          app.quit();
+        }
       });
-      server.listen(0, '127.0.0.1', function () {
+      server.listen(BASE_PORT, '127.0.0.1', function () {
         createWindow(server.address().port);
       });
     });
