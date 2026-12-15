@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static app shortcuts (long-press the launcher icon). Each opens
+     MainActivity with an mp_action extra; native stashes it and JS
+     consumes it via MPAndroid.consumeAction(). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick-note"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_quick_note_short"
+        android:shortcutLongLabel="@string/shortcut_quick_note_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.makerplace.boox"
+            android:targetClass="app.makerplace.boox.MainActivity">
+            <extra
+                android:name="mp_action"
+                android:value="quick-note" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick-photo"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_quick_photo_short"
+        android:shortcutLongLabel="@string/shortcut_quick_photo_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.makerplace.boox"
+            android:targetClass="app.makerplace.boox.MainActivity">
+            <extra
+                android:name="mp_action"
+                android:value="quick-photo" />
+        </intent>
+    </shortcut>
+</shortcuts>

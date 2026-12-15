@@ -1,5 +1,5 @@
 /* Maker Place service worker — caches the app shell for offline use. */
-var CACHE = 'maker-place-v9';
+var CACHE = 'maker-place-v31';
 var SHELL = [
   './',
   'index.html',
@@ -17,6 +17,7 @@ var SHELL = [
   'js/store.js',
   'js/sample.js',
   'js/viewer3d.js',
+  'js/booxnote.js',
   'js/app.js'
 ];
 self.addEventListener('install', function (e) {

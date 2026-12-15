@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Large-screen (sw600dp+) splash: white window background so a
+         BOOX (E Ink, tablet-class smallest width) never flashes the
+         phone's dark splash before onCreate paints the white root.
+         The starting window is drawn by the system from this theme
+         before any app code runs, so device class cannot be known
+         here; smallest-width is the available proxy (BOOX Note-class
+         devices are sw600dp+, phones are not). A non-BOOX tablet gets
+         a brief white splash before the dark app — accepted trade-off.
+         A future phone-sized BOOX would still see the dark splash
+         briefly; its root/WebView background switches to white in
+         onCreate as before. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#ffffff</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">#ffffff</item>
+        <item name="android:navigationBarColor">#ffffff</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

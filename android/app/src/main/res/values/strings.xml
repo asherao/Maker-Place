@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Maker Place</string>
+    <string name="shortcut_quick_note_short">Quick note</string>
+    <string name="shortcut_quick_note_long">New quick note</string>
+    <string name="shortcut_quick_photo_short">Quick photo</string>
+    <string name="shortcut_quick_photo_long">Add a photo</string>
+    <string name="widget_note">✎ Note</string>
+    <string name="widget_photo">📷 Photo</string>
+    <string name="widget_description">Quick capture: new note or photo</string>
+</resources>

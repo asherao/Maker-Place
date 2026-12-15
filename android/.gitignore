@@ -1,0 +1,17 @@
+# Signing material and build outputs never go in the repo.
+manual-build/*.keystore
+manual-build/keystore.properties
+manual-build/libs/
+manual-build/tools/
+manual-build/assets/
+manual-build/res-compiled/
+manual-build/gen/
+manual-build/classes/
+manual-build/dex/
+manual-build/*.apk
+manual-build/sources.txt
+manual-build/AndroidManifest.xml
+*.apk
+.gradle/
+app/build/
+local.properties

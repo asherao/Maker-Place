@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <!-- Voice notes are phone/web only; BOOX hides the record
+         entry, so a microphone is never required to install. -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <!-- SAF folder access, the system photo picker, MediaStore camera
+         insert, document creation and share intents are all
+         permission-free under scoped storage. INTERNET is the one
+         exception (Stage B item 21): the phone update check fetches
+         https://api.github.com/repos/asherao/Maker-Place/releases/latest
+         and nothing else; no other network use exists in the shell. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Stage C permissions, both requested contextually at first
+         use, never at launch: RECORD_AUDIO only when the first
+         voice note is recorded (23); POST_NOTIFICATIONS only when
+         the first due-date reminder is scheduled (26). Deliberately
+         NOT declared: CAMERA (barcode/photo capture uses the
+         system camera intent, permission-free), SCHEDULE_EXACT_ALARM
+         (reminders are inexact), RECEIVE_BOOT_COMPLETED (reminders
+         re-arm on app launch instead). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Handler discovery for the Boox tag (v0.5.3): without these,
+         Android 11+ package visibility hides BOOX Notes handlers
+         from queryIntentActivities / getLaunchIntentForPackage. -->
+    <queries>
+        <package android:name="com.onyx" />
+        <package android:name="com.onyx.filemanager" />
+        <package android:name="com.onyx.storage" />
+        <package android:name="com.onyx.android.filemanager" />
+        <package android:name="com.android.documentsui" />
+        <!-- v0.5.6: MAIN/LAUNCHER grants visibility of launchable
+             apps; without it getInstalledPackages saw zero BOOX
+             Storage candidates on device (storage-pkgs[]). -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/octet-stream" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/zip" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/AppTheme"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true"
+        android:hardwareAccelerated="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <!-- BOOX Notes .note share (v0.5.0): Notes shares the file
+                 as a generic stream; JS parses it as a .note and
+                 falls back to a plain asset offer if it is not one.
+                 Deliberately no */* filter: Maker Place should not
+                 appear in every share sheet on the phone. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!-- Home-screen quick-capture widget (Note / Photo). Buttons
+             launch MainActivity with the same mp_action extras as the
+             app shortcuts above. -->
+        <!-- Due-date reminder alarm target (Stage C 26). Not
+             exported: only our own PendingIntents reach it. -->
+        <!-- Serves cached .note copies to BOOX Notes for the Boox
+             tag when the source file is not in the synced folder
+             (browser-mode storage). Not exported; read access is
+             granted per-intent only. -->
+        <provider
+            android:name=".BooxNoteProvider"
+            android:authorities="app.makerplace.boox.notes"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".QuickCaptureWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_description">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_capture_info" />
+        </receiver>
+    </application>
+</manifest>

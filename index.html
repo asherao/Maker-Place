@@ -8,15 +8,38 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#14161a">
+<script>
+/* First-paint theme seed (Android shell only): per-device override if
+   this device has one, else device class (BOOX E Ink, phone Dark Pro).
+   Synced settings are never consulted here, so a phone never boots
+   into a BOOX-written E Ink theme. Web/desktop keep the dark default
+   above until app.js applies the saved theme. */
+(function () {
+  try {
+    var b = window.MPAndroid;
+    if (!b || typeof b.deviceInfo !== 'function') return;
+    var ov = null;
+    try { ov = localStorage.getItem('makerplace.themeOverride'); } catch (e) {}
+    if (['dark', 'light', 'pastel', 'eink'].indexOf(ov) >= 0) {
+      document.documentElement.setAttribute('data-theme', ov);
+      return;
+    }
+    var info = JSON.parse(b.deviceInfo() || 'null');
+    document.documentElement.setAttribute('data-theme',
+      info && info.deviceClass === 'boox' ? 'eink' : 'dark');
+  } catch (e) { /* store.js/app.js seed again after load */ }
+})();
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app">
   <header id="topbar">
-    <div id="brand">Maker Place</div>
+    <div id="brand" role="button" tabindex="0" aria-label="Maker Place home" title="Home">Maker Place</div>
     <nav id="tabbar" aria-label="Open elements"></nav>
-    <button id="tab-add" class="icon-btn" title="New element (tab)">+</button>
-    <button id="tab-reopen" class="icon-btn" title="Reopen closed tab">&#8635;</button>
+    <button id="top-search" class="icon-btn" title="Search" aria-label="Search">&#128269;</button>
+    <button id="tab-add" class="icon-btn" title="New element (tab)" aria-label="New element">+</button>
+    <button id="tab-reopen" class="icon-btn" title="Reopen closed tab" aria-label="Reopen closed tab">&#8635;</button>
   </header>
   <div id="statusline" role="status"></div>
   <div id="workbench">
@@ -29,7 +52,8 @@
 <div id="float-root"></div>
 <div id="modal-root"></div>
 <div id="search-root"></div>
-<div id="toast" class="hidden"></div>
+<button id="capture-fab" class="hidden" aria-label="Capture">+ Capture</button>
+<div id="toast" class="hidden" role="status"></div>
 
 <script src="vendor/jszip.min.js"></script>
 <script src="vendor/three.min.js"></script>
@@ -40,6 +64,7 @@
 <script src="js/store.js"></script>
 <script src="js/sample.js"></script>
 <script src="js/viewer3d.js"></script>
+<script src="js/booxnote.js"></script>
 <script src="js/app.js"></script>
 <!-- The service worker is registered from js/app.js, which also watches
      for a waiting worker and offers the update with a Reload banner. -->

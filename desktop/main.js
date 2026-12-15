@@ -249,7 +249,7 @@ try {
 }
 
 if (electron) {
-  const { app, BrowserWindow, shell, session, screen, ipcMain, dialog } = electron;
+  const { app, BrowserWindow, shell, session, screen, ipcMain, dialog, Menu } = electron;
 
   let mainWindow = null;
   let server = null;
@@ -473,7 +473,11 @@ if (electron) {
           preload: path.join(__dirname, 'preload.js'),
           nodeIntegration: false,
           contextIsolation: true,
-          sandbox: true
+          sandbox: true,
+          // Spellcheck underlines in editable fields; the
+          // 'context-menu' handler below turns a right-click on a
+          // misspelling into suggestions / add-to-dictionary.
+          spellcheck: true
         }
       };
       if (useSaved) { winOpts.x = savedBounds.x; winOpts.y = savedBounds.y; }
@@ -525,6 +529,55 @@ if (electron) {
         }
       });
 
+      // Right-click menu: Electron has no default one, so without
+      // this a right-click on a spellcheck underline did nothing.
+      // Spelling suggestions first (when the click is on a
+      // misspelling), then the standard edit roles gated on what
+      // Chromium says is currently possible.
+      mainWindow.webContents.on('context-menu', function (event, params) {
+        var template = [];
+        var suggestions = params.dictionarySuggestions || [];
+        if (params.misspelledWord && suggestions.length) {
+          suggestions.forEach(function (suggestion) {
+            template.push({
+              label: suggestion,
+              click: function () {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  mainWindow.webContents.replaceMisspelling(suggestion);
+                }
+              }
+            });
+          });
+        }
+        if (params.misspelledWord) {
+          var word = params.misspelledWord;
+          template.push({
+            label: 'Add to dictionary',
+            click: function () {
+              try {
+                session.defaultSession.addWordToSpellCheckerDictionary(word);
+              } catch (e) {}
+            }
+          });
+        }
+        var flags = params.editFlags || {};
+        var editItems = [];
+        if (params.isEditable) {
+          if (flags.canCut) editItems.push({ role: 'cut' });
+          if (flags.canCopy) editItems.push({ role: 'copy' });
+          if (flags.canPaste) editItems.push({ role: 'paste' });
+          if (flags.canSelectAll) editItems.push({ role: 'selectAll' });
+        } else if (params.selectionText && flags.canCopy) {
+          editItems.push({ role: 'copy' });
+        }
+        if (template.length && editItems.length) {
+          template.push({ type: 'separator' });
+        }
+        template = template.concat(editItems);
+        if (!template.length) return;
+        Menu.buildFromTemplate(template).popup({ window: mainWindow });
+      });
+
       mainWindow.on('closed', function () {
         mainWindow = null;
       });
@@ -533,6 +586,17 @@ if (electron) {
     }
 
     app.whenReady().then(function () {
+      // Spellcheck language for editable fields (see the
+      // 'context-menu' handler in createWindow). Guarded: some
+      // platforms/builds lack a spellchecker, and that must never
+      // block startup.
+      try {
+        if (session.defaultSession &&
+            typeof session.defaultSession.setSpellCheckerLanguages === 'function') {
+          session.defaultSession.setSpellCheckerLanguages(['en-US']);
+        }
+      } catch (e) {}
+
       // Item B: snapshot the previous session's browser storage
       // BEFORE the window (and its profile activity) exists. Never
       // let a snapshot problem block startup.
